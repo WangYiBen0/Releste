@@ -79,4 +79,8 @@ clap = { version = "4", features = ["derive"] }
 # Testing
 proptest = "1"
 
-# Audio (fmod-oxide) is declared in the audio crate directly; FMOD is user-provided.
+# Audio: kira is the default open-source backend (AGENTS.md 2, docs/audio-de-fmod.md).
+# Pinned to 0.10: 0.11+ is edition-2024-only, which AGENTS.md 15.2 forbids here.
+# fsbex is build-time only (content-pipeline bank-extract; AGENTS.md 4.6).
+kira = { version = "0.10", default-features = false, features = ["cpal", "ogg", "wav"] }
+fsbex = "0.3"
