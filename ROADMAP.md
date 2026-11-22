@@ -36,7 +36,7 @@ and runs. What is missing is *gameplay*: the vanilla feel of Phase 4.
 | 14-crate workspace + tools | [x] | `unit-tests` 254, full-feature 268, `nix flake check` green |
 | Math / kernel / world / map / reload | [x] | fixed-point `Fx`, blake3 stable IDs, patch + rollback verified |
 | Content pipeline | [~] | 22 atlases / 27 maps / 10 dialogs converted; packed `.data` pages decoded to PNG; **per-sprite `PackerNoAtlas` pages still need a multi-page packer + per-sprite runtime binding** |
-| FMOD audio | [x] | real `libfmodstudio.so.10` loaded, 527 events, bank played |
+| Audio backend | [~] | mixer/bus layer pure-Rust and parity-tested; **kira default backend not implemented yet (Phase 7)**. FMOD currently plays real banks via `libfmodstudio.so.10` (527 events) but is being demoted to an optional plugin - see `docs/audio-de-fmod.md` |
 | Rendering | [x] | `releste-render` consumed by `crates/game`; per-group textures, UV lookup, nearest sampling, autotiled tiles |
 | **Playable game binary** | [~] | **`releste` bin exists and boots a real room** (`crates/game`); vanilla gameplay (dash / wall-jump / climb / entities) still absent |
 | **Windowed main loop** | [x] | winit `ApplicationHandler` + `FIXED_DT` accumulator + interpolation, FPS/room title, `Esc` pause, graceful shutdown |
@@ -46,7 +46,7 @@ and runs. What is missing is *gameplay*: the vanilla feel of Phase 4.
 | **Logging** | [~] | `crates/game/src/logging.rs` implements Appendix A (right-aligned tags, `module>` in bright grey, continuation indent, `NO_COLOR`/non-TTY, `FATAL` panic hook); the other 3 bins still use default `fmt()` |
 | **CLI** | [~] | `releste` has `--root/--no-plugins/--headless/--frames/-v/--log/--no-color` and Appendix B error handling; the `play/edit/serve/convert` tree is still Phase 4 |
 | **`cargo r`** | [~] | `default-members = ["crates/game"]` makes bare `cargo run` launch the game; `.cargo/config.toml` adds the `r` alias |
-| **`nix run`** | [~] | `apps.<system>.default` + `meta.mainProgram` exist and point at the same `releste` bin; runtime assets (`assets/`, `libfmod.so`) still have to be provided next to it |
+| **`nix run`** | [~] | `apps.<system>.default` + `meta.mainProgram` exist and point at the same `releste` bin; runtime assets (`assets/`) still have to be provided next to it (`libfmod.so` only if the optional FMOD plugin is used, Phase 7) |
 | 13 TODOs | [~] 1/6 | see [Phase 6](#phase-6--leftovers-from-agentsmd-13-) |
 
 **Biggest structural gap:** the crates are now linked together and the game
@@ -141,7 +141,7 @@ releste-world   <- simulation
 releste-map     <- load .map
 releste-reload  <- FileWatcher + Patch apply
 releste-render  <- wgpu (currently a leaf - first real consumer)
-releste-audio   <- FMOD / NullBackend
+releste-audio   <- kira (default) / FMOD plugin / NullBackend
 releste-script  <- CutsceneBridge
 ```
 
@@ -345,7 +345,10 @@ Acceptance: **playable from Area 1 start to a C-side completion**, no editor nee
 
 ### 5.3 Audio polish
 
-- Ducking, snapshots (the 21 `snapshot:/` events found during FMOD testing), music transitions per room.
+- Blocked on the backend: the mixer semantics below are implemented against
+  the kira backend first (Phase 7), not against FMOD.
+- Ducking, snapshots (21 `snapshot:/` entries in the banks, 11 distinct
+  paths referenced by vanilla code), music transitions per room.
 
 ---
 
@@ -365,6 +368,36 @@ Acceptance: **playable from Area 1 start to a C-side completion**, no editor nee
 - **6.1 Hot-reload Lua** - reload only the changed chunk, preserve `PendingCommands` and bridge state.
 - **6.2 Multiplayer hardening** - application-level heartbeat (laminar's `SocketEvent::Timeout` is transport-only), reconnect, and carry-state cleanup when a peer drops.
 - **6.3 Editor perf** - virtualize the entity panel; measure with a 500-entity room.
+
+---
+
+## Phase 7 - De-FMOD: open-source audio path [ ]
+
+Motivation, audit evidence (bank contents, code-surface census) and the
+accepted fidelity gaps are normative in **docs/audio-de-fmod.md**; this
+section is only the task breakdown. Decision recap: kira 0.10 becomes the
+default backend (AGENTS.md 2 now says so), banks are decoded at build time
+into `resources/<ns>/audio/`, and FMOD survives only as the optional
+`audio-fmod` native plugin (AGENTS.md 4.7 rewritten accordingly).
+
+| # | Task | Depends on | State |
+|---|---|---|---|
+| 7.1 | Stop force-enabling the `fmod` feature in `crates/game` (non-wasm target section); select backend at runtime, kira first, FMOD plugin opt-in | - | [ ] |
+| 7.2 | `bank-extract` in content-pipeline: FSB5 -> `samples/*.ogg` + stream manifest via `fsbex`; golden counts 15/647/3464/150/34/659, setup CRCs 0xC55EFA16 / 0xA4F666FC | - | [ ] |
+| 7.3 | `events.toml` v1 schema + converter pass for the ~40 adaptive events (music, 11 snapshots, ambience, cassette, ch10); mechanical mapping for the remaining ~740 one-shots | 7.2 | [ ] |
+| 7.4 | `KiraBackend` implementing `AudioBackend`: bus tree from Buses.cs (9), VCA volumes per the existing parity tests in `crates/audio`, x-only pan from camera with MirrorMode flip (Audio.cs:368-388), loop/oneshot from events.toml | 7.3 | [ ] |
+| 7.5 | Event graph interpreter: params (31 names), layer automation, snapshot presets with tween times (pause/underwater/dialogue/mains-mute/assist-speed) | 7.4 | [ ] |
+| 7.6 | Relocate FMOD code to `plugins-src/audio-fmod/` (standalone cdylib crate, own workspace, per the clock-plugin layout); remove build.rs probe + nix stub checks from the core | 7.1 | [ ] |
+| 7.7 | Manual parity listening checklist (docs/audio-de-fmod.md section 4 T1.4), run against vanilla on the same room sequence | 7.5 | [ ] |
+
+Acceptance: `cargo run --bin releste` on a clean nix shell with **no FMOD
+library anywhere** plays Fall with layered music, dash/death sfx, pause
+ducking and the underwater muffle; `nix flake check` green without the
+stub-library checks; wasm build produces audible audio (Phase 3.2
+unblocked for sound).
+
+Deferred to T2 (docs/audio-de-fmod.md 4): full FEV reader for 100% of
+events, convolution IRs for built-in reverbs.
 
 ---
 
@@ -519,10 +552,10 @@ resources/                 # material packs, one directory per namespace
     atlas/*.atlas + *.png
     dialog/*.toml
     fonts/*.font
-    audio/*.bank
+    audio/samples/*.ogg + audio/events.toml   # Phase 7; no .bank ships
     ...
 
-libs/                      # user-provided native libraries
+libs/                      # optional, only for the legacy audio-fmod plugin
   libfmod.so  -  fmod.dll  -  libfmod.dylib
   libfmodstudio.so  -  ...
 ```
@@ -566,7 +599,7 @@ The manifest is **data, not code** (4.2 applies to plugins too) - it can be read
 | `assets/` (flat) | `resources/<namespace>/` |
 | `assets/maps/*.map` | `maps/<namespace>/*.map` |
 | repo-root `maps/example_*.lua` (examples) | `maps/<namespace>/` or `examples/` |
-| FMOD lib on `$LD_LIBRARY_PATH` | `libs/` first, then fallback |
+| FMOD lib on `$LD_LIBRARY_PATH` | only the optional `audio-fmod` plugin reads it; core never links FMOD (Phase 7) |
 | *(no plugins)* | `plugins/` |
 
 `releste-content-pipeline` gains `--resources-root` and `--namespace` flags so its output lands directly in the target layout - this is a Phase 1 CLI change, not a late migration (cheaper to do before content accumulates).

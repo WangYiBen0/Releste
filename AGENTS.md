@@ -18,7 +18,7 @@ Releste is a **from-scratch rewrite** of a 2D precision platformer engine with t
 |---|---|---|
 | Language | **Rust** (stable, edition 2021) | Unified across the project |
 | Rendering | **wgpu** + **winit** | No OpenGL, no SDL rendering layer |
-| Audio | **fmod-oxide** | User must provide `libfmod.so` / `fmod.dll` / `libfmod.dylib` |
+| Audio | **kira** (cpal transport) | Open source, wasm-capable. FMOD is an optional runtime plugin only - see 4.7 and `docs/audio-de-fmod.md` |
 | Scripting | **mlua** (feature = `luajit`, `vendored`) | Cutscenes + per-room logic |
 | Networking (transport) | **laminar** (default) / **quinn** (optional) | Semi-reliable UDP / QUIC |
 | Server | **tokio** + **laminar** | Pure relay |
@@ -46,7 +46,7 @@ releste/
     map/                # map parsing/serialization/diff
     reload/             # FileWatcher, Patch, conflict resolution
     render/             # wgpu renderer, camera, batching
-    audio/              # fmod-oxide wrapper
+    audio/              # mixer + backend trait (kira default, FMOD optional plugin)
     input/              # input sampling (1kHz), virtual buttons
     script/             # mlua integration, CutsceneBridge
     plugin-host/        # plugin loader, Fiber/scope, capability registry
@@ -68,7 +68,8 @@ releste/
   plugins/              # plugin manifests + .wasm / .so artifacts, hot-plugged
   maps/<namespace>/     # authored maps; namespace matches the atlas namespace
   resources/<namespace>/ # material packs: atlas/, dialog/, fonts/, audio/
-  libs/                 # user-provided native libs (libfmod.so, fmod.dll, ...)
+  libs/                 # optional user-provided native libs (only the legacy
+                        #   FMOD plugin needs them)
 
   # ---- build inputs (gitignored) ------------------------------------
   assets-src/           # original Celeste assets (user-provided)
@@ -124,11 +125,19 @@ Lua scripts drive the simulation via the `CutsceneBridge` command queue. **Lua m
 
 ### 4.6 Original Formats Only Appear at Build Time
 
-Runtime crates (`crates/`) must **not** contain parsing code for `.bin`, `.xnb`, or `.meta` files. These only appear in `tools/content-pipeline/`.
+Runtime crates (`crates/`) must **not** contain parsing code for `.bin`, `.xnb`, `.meta`, or FMOD `.bank` files. These only appear in `tools/content-pipeline/`.
 
-### 4.7 FMOD Library Is Provided by the User
+### 4.7 FMOD Is Optional and User-Provided (Legacy Path)
 
-Do not vendor FMOD binaries. The build system must detect the system library and report a clear error if not found:
+The default audio stack is fully open source (kira + cpal, AGENTS.md 2).
+FMOD survives only as an **optional runtime plugin**
+(`plugins-src/audio-fmod/`, see `docs/audio-de-fmod.md`) for bit-exact
+vanilla mixing and for mods that ship FMOD banks. Rules for that plugin:
+
+- Do not vendor FMOD binaries. The core workspace must not link, probe, or
+  dlopen FMOD at build time; only the plugin may `libloading`-open it.
+- If the plugin is selected but the library is missing, log the error
+  below with `tracing::warn` and fall back to the kira backend:
 
 ```
 error: FMOD library not found.
@@ -138,6 +147,10 @@ Place libfmod.so / fmod.dll / libfmod.dylib in:
   - Windows: alongside the .exe
   - macOS: /usr/local/lib/ or DYLD_LIBRARY_PATH
 ```
+
+- The game must remain fully playable with sound when the plugin is absent
+  (converted assets cover the vanilla sound set; unconverted mod banks are
+  the only loss).
 
 ## 5. Code Style
 
@@ -339,7 +352,7 @@ Target frame time: 16.67ms (60 FPS). Budgets:
 | Simulation tick | < 2ms | `cargo bench -p releste-world` |
 | Lua cutscene | < 0.5ms | `mlua` internal timing |
 | Render submission | < 4ms | `wgpu` timestamp query |
-| Audio | < 0.5ms | fmod-oxide timing |
+| Audio | < 0.5ms | kira mixer callback timing |
 | Networking | < 0.5ms | custom counters |
 
 **If any stage exceeds its budget by 2x, open an issue to discuss.** Use `tracing` spans in production with 1% sampling.
@@ -414,7 +427,10 @@ assets-src/                   assets/
   Maps/*.bin           ->        maps/*.map
   Dialog/*.txt         ->        dialog/*.toml
   Fonts/*.fnt          ->        fonts/*.font
-  FMOD/Desktop/*.bank  ->        audio/*.bank (copied as-is)
+  FMOD/Desktop/*.bank  ->        audio/samples/*.ogg + audio/events.toml
+                               (FSB5 streams decoded by `bank-extract`; the FEV
+                               event graph is flattened to declarative data -
+                               see docs/audio-de-fmod.md; banks never ship)
 ```
 
 `.atlas` format: one PNG + one TOML (sprite list, rect, offset, origin).
