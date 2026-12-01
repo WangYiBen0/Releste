@@ -84,6 +84,13 @@
         pname = "releste";
         version = "0.1.0";
 
+        # The game crate enables audio's `fmod` feature, and libfmod.so is
+        # user-provided (AGENTS.md 4.7), so it is never present inside the
+        # sandbox. Allow the silent runtime fallback at build time. `fmod-probe`
+        # points at fixture libraries through RELESTE_FMOD_LIB; it covers generation
+        # detection and recording-stub calls, not real FMOD playback.
+        RELESTE_FMOD_ALLOW_MISSING = "1";
+
         strictDeps = true;
         doCheck = false;
 

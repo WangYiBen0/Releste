@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{bail, Context as _, Result};
 use releste_map::{Backdrop, MapDocument, Room};
@@ -19,7 +19,7 @@ use crate::paths::Paths;
 use crate::sprites;
 
 /// Normalized texture rectangle (`uv_min`, `uv_max`) of an atlas sprite.
-type SpriteUv = ((f32, f32), (f32, f32));
+pub(crate) type SpriteUv = ((f32, f32), (f32, f32));
 
 /// World pixels per tile (320 / 40 = 8px for `lvl_-1`).
 const TILE: f32 = sprites::TILE_PX as f32;
@@ -74,6 +74,16 @@ const LAYER_BG_SCENERY: i32 = Layer::BgTiles.value() + 20;
 /// `SolidTiles` (-10000). Mirrored here: in front of `LAYER_BG_SCENERY`, behind
 /// `Layer::Tiles(0)`.
 const LAYER_BG_DECAL: i32 = Layer::BgTiles.value() + 50;
+
+/// Vanilla `Decal.AnimationSpeed` default: 12 animation frames per second
+/// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:130`):
+/// `public float AnimationSpeed = 12f;`.
+const ANIMATED_DECAL_FRAMES_PER_SECOND: i32 = 12;
+
+/// Farewell's final flag overrides the default to 6 animation frames per second
+/// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:357-359`):
+/// `AnimationSpeed = 6f;`.
+const FINAL_FLAG_FRAMES_PER_SECOND: i32 = 6;
 
 /// Draw layer for the `fgtiles` decoration overlay.
 ///
@@ -214,14 +224,75 @@ fn parallax_flags(bd: &Backdrop) -> (bool, bool, bool) {
 /// `backdrop.Color = Color.White`; `references/Celeste.exe.cs.d/Celeste/MapData.cs:515-521` only override it when
 /// `HasAttr("color")`); otherwise, as vanilla does, scale it once by `alpha`
 /// (`references/Celeste.exe.cs.d/Celeste/MapData.cs:523-525` `backdrop.Color *= child.AttrFloat("alpha");`).
-fn backdrop_tint(bd: &Backdrop) -> [f32; 4] {
+/// The effective color of a single `Backdrop` with the render-time alpha multiplier applied.
+///
+/// `Parallax.Render` builds `num = fadeIn * Alpha * FadeAlphaMultiplier`, multiplies the fade
+/// bands in when present, and then does `color *= num` only when `num < 1`
+/// (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:46-59`).
+fn backdrop_tint_scaled(bd: &Backdrop, alpha: f32) -> [f32; 4] {
     let c = bd.effective_color();
-    [
+    let mut tint = [
         c[0] as f32 / 255.0,
         c[1] as f32 / 255.0,
         c[2] as f32 / 255.0,
         c[3] as f32 / 255.0,
-    ]
+    ];
+    if alpha < 1.0 {
+        for channel in &mut tint {
+            *channel *= alpha;
+        }
+    }
+    tint
+}
+
+/// The `FadeX` / `FadeY` multiplier of a backdrop at a camera position.
+///
+/// `Parallax.Render` (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:44-54`) feeds the **floored** camera
+/// position plus half a screen into the two faders: `FadeX.Value(vector.X + 160f)` and
+/// `FadeY.Value(vector.Y + 90f)`, i.e. the fade axis is the viewport centre in world space.
+/// A fader multiplies `Calc.ClampedMap(position, from, to, fadeFrom, fadeTo)` over every segment
+/// (`references/Celeste.exe.cs.d/Celeste/Backdrop.cs:36-44`).
+fn backdrop_fade(bd: &Backdrop, camera_pos: (f32, f32)) -> f32 {
+    fn fader(segments: &[releste_map::FadeSegment], position: f32) -> f32 {
+        let mut value = 1.0_f32;
+        for segment in segments {
+            // `Calc.ClampedMap` (`references/Celeste.exe.cs.d/Monocle/Calc.cs:741-744`).
+            let t = if segment.pos_to == segment.pos_from {
+                0.0
+            } else {
+                (position - segment.pos_from) / (segment.pos_to - segment.pos_from)
+            };
+            let clamped = t.clamp(0.0, 1.0);
+            value *= clamped * (segment.to - segment.from) + segment.from;
+        }
+        value
+    }
+    let mut fade = 1.0_f32;
+    if !bd.fade_x.is_empty() {
+        // `vector` is the floored camera position.
+        fade *= fader(&bd.fade_x, camera_pos.0.floor() + 160.0);
+    }
+    if !bd.fade_y.is_empty() {
+        fade *= fader(&bd.fade_y, camera_pos.1.floor() + 90.0);
+    }
+    fade
+}
+
+/// Snow samples only `FadeX`, at the unfloored camera centre during `Snow.Update`.
+/// references/Celeste.exe.cs.d/Celeste/Snow.cs:68-71 `linearFade = FadeX.Value((scene as Level).Camera.X + 160f);`
+fn snow_linear_fade(bd: &Backdrop, camera_x: f32) -> f32 {
+    let mut value = 1.0_f32;
+    for segment in &bd.fade_x {
+        // Same `Calc.ClampedMap` multiplication as `backdrop_fade`
+        // (references/Celeste.exe.cs.d/Celeste/Backdrop.cs:36-44).
+        let t = if segment.pos_to == segment.pos_from {
+            0.0
+        } else {
+            (camera_x + 160.0 - segment.pos_from) / (segment.pos_to - segment.pos_from)
+        };
+        value *= t.clamp(0.0, 1.0) * (segment.to - segment.from) + segment.from;
+    }
+    value
 }
 
 /// Parallax tiling geometry: given a `Backdrop`, the camera position and the texture
@@ -304,10 +375,29 @@ fn parallax_tiles(
 struct BackdropCtx<'a> {
     /// Per-slot `Speed * dt` drift, parallel to visibility.
     drifts: &'a [Vec2],
+    /// Per-slot `fadeIn` value (vanilla `Parallax.fadeIn`), parallel to visibility.
+    fades: &'a [f32],
     camera_pos: Vec2,
+    /// Unshaken, unfloored viewport-left X for Snow.Update's FadeX sample.
+    snow_fade_camera_x: f32,
     visibility: &'a [bool],
+    /// Self-animating effects (snow), indexed by the **global** slot
+    /// (backgrounds + foregrounds concatenated), parallel to `visibility`.
+    effects: &'a [Option<crate::backdrop::Effect>],
+    /// The 1x1 quad the effects draw with, when its texture is uploaded.
+    pixel: Option<(u32, SpriteUv)>,
     session: &'a Session,
-    gpu: &'a GpuRenderer,
+    /// Texture-group pixel sizes (the .atlas descriptor does not record them, so
+    /// they come from the uploaded textures). A closure instead of the live
+    /// GpuRenderer keeps the pass unit-testable headless.
+    tex_size: &'a dyn Fn(u32) -> Option<(u32, u32)>,
+    /// C4: index of this slice's first **global** slot -- 0 for the backgrounds,
+    /// `backgrounds.len()` for the foregrounds. The state arrays are
+    /// `backgrounds.chain(foregrounds)`, so reading them with the local `i` made
+    /// every foreground parallax use a background entry's visibility/drift/fade
+    /// (audit C4; vanilla `BackdropRenderer` keeps the state on each object,
+    /// `references/Celeste.exe.cs.d/Celeste/BackdropRenderer.cs:28-33`).
+    slot_base: usize,
 }
 
 /// Background / foreground parallax texture tiling (`Parallax.Render`,
@@ -331,17 +421,15 @@ struct BackdropCtx<'a> {
 ///   (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:87-97`). The horizontal drift driven by `WindMultiplier` (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:31`) is
 ///   still unported because `Level.Wind` is not modelled yet; no map in the asset set
 ///   sets a non-zero `wind`.
-/// - `fadeIn` (`DoFadeIn`, `references/Celeste.exe.cs.d/Celeste/Parallax.cs:32-39`) and `FadeX`/`FadeY` (`Fader`,
-///   `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:9-44`) are not ported yet: 0-Intro's `ParseBackdrop` (`references/Celeste.exe.cs.d/Celeste/MapData.cs:376`
-///   `DoFadeIn = bool.Parse(child.Attr("fadeIn", "false"))`) defaults to `false`, so
-///   `fadeIn` is always `Visible ? 1 : 0` and is `1` once in the scene (no transition);
-///   the current `Service` does not track `Visible`, so it stays `1` here; `FadeX`/
-///   `FadeY` only have a value with `<apply fade=...>`, which 0-Intro never uses.
+/// - `fadeIn` and the `FadeX`/`FadeY` bands are ported: [`Session::advance_backdrop_fade`] keeps the per-slot
+///   `Parallax.fadeIn` (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:32-39`) and [`backdrop_fade`] evaluates the bands
+///   against the floored camera position (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:44-54`,
+///   `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:36-44`).
 /// - The `Parallax.Alpha` (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:20`) field is never written by `ParseBackdrop` (the
 ///   `alpha` attribute is only multiplied into `backdrop.Color`, `references/Celeste.exe.cs.d/Celeste/MapData.cs:523-529`) and
-///   defaults to `1` -> in `Render`, `num = fadeIn*Alpha*FadeAlphaMultiplier = 1` and
-///   `color *= num` never triggers (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:46-58`), so using `effective_color()`
-///   directly is equivalent.
+///   defaults to `1`, so it is left out of the `num` product.
+/// - `FadeAlphaMultiplier` (`references/Celeste.exe.cs.d/Celeste/Backdrop.cs:73`) is only assigned by cutscene code
+///   (`Godrays` / `HeatWave` variants), which this engine does not model; it stays `1`.
 fn push_backdrops(
     out: &mut Vec<SpriteDraw>,
     backdrops: &[Backdrop],
@@ -350,26 +438,50 @@ fn push_backdrops(
 ) {
     let BackdropCtx {
         drifts,
+        fades,
         camera_pos,
+        snow_fade_camera_x,
         visibility,
+        effects,
+        pixel,
         session,
-        gpu,
+        tex_size,
+        slot_base,
     } = ctx;
     let screen = (releste_render::BASE_WIDTH, releste_render::BASE_HEIGHT);
     for (i, bd) in backdrops.iter().enumerate() {
-        // Room-filter visibility is refreshed by [`Session::update_backdrop_visibility`]
-        // at vanilla `Backdrop.Update`'s cadence; this just reads it.
-        if visibility.get(i).copied() != Some(true) {
+        // The state arrays are indexed by the global slot (C4).
+        let slot = slot_base + i;
+        // `BackdropRenderer.Render` only calls `Render` while `backdrop.Visible`
+        // (references/Celeste.exe.cs.d/Celeste/BackdropRenderer.cs:96-117) -- the visibility here is
+        // `Backdrop.Update`'s latched value including the InstantIn/InstantOut rules
+        // ([`Session::update_backdrop_visibility`]), so an invisible (or InstantOut-dimmed) entry
+        // of ANY kind draws nothing (audit B5: the snow pass used to ignore this gate).
+        if visibility.get(slot).copied() != Some(true) {
             continue;
         }
-        // Animated kinds (`snowfg` / `snowbg`) are drawn by
-        // [`Session::update_backdrop_effects`]'s sibling pass, not from a static image.
+        // Animated kinds (`snowfg` / `snowbg`) emit their quads **at this list
+        // position**: vanilla walks the Backdrops list in order
+        // (references/Celeste.exe.cs.d/Celeste/BackdropRenderer.cs:96-118), so drawing all parallax
+        // first and snow afterwards changes the overlap order when a list interleaves
+        // them (audit B6). The quads join the same `layer`, and the batch's stable
+        // (layer, atlas) sort preserves this submission order.
         if crate::backdrop::handles_kind(&bd.kind) {
+            if let (Some((atlas_id, uv)), Some(Some(effect))) = (pixel, effects.get(slot)) {
+                let camera = camera_pos.to_f32s();
+                effect.push_draws(
+                    out,
+                    camera,
+                    atlas_id,
+                    uv,
+                    layer,
+                    snow_linear_fade(bd, snow_fade_camera_x),
+                );
+            }
             continue;
         }
-        // Only `parallax` is supported: the other kinds (snowBg/snowFg/mirrorFg/
-        // godrays...) are separate `Backdrop` subclasses with their own `Render`, not
-        // ported yet.
+        // Only `parallax` is supported: the other kinds are separate `Backdrop` subclasses
+        // with their own `Render` (`references/Celeste.exe.cs.d/Celeste/MapData.cs:378-457`), not ported yet.
         if !bd.kind.eq_ignore_ascii_case("parallax") {
             if session.warn_once(&format!("backdrop-kind:{}", bd.kind)) {
                 warn!(
@@ -389,22 +501,25 @@ fn push_backdrops(
             continue;
         };
         let atlas_id = sprites::group_id(&session.atlas, group);
-        let Some((tw, th)) = gpu.texture_size(atlas_id) else {
+        let Some((tw, th)) = (tex_size)(atlas_id) else {
             continue; // texture not uploaded (unconverted .data); `load_atlas` already warned
         };
         let uv = GpuRenderer::uv_for_sprite(sprite, Vec2::from_f32s(tw as f32, th as f32));
         let (w, h) = (f32::from(sprite.w), f32::from(sprite.h));
-        let tint = backdrop_tint(bd);
+
+        // `Position` for this slot: parsed `x`/`y` plus the `Speed` drift accumulated
+        // since the map loaded (`Parallax.Update`, `references/Celeste.exe.cs.d/Celeste/Parallax.cs:28-30`).
+        // The fade bands below scale the alpha by the floored camera position, so compute it first.
+        let drift = drifts.get(slot).copied().unwrap_or(Vec2::ZERO);
+        let position = (bd.x + drift.x.to_f32(), bd.y + drift.y.to_f32());
+        let fade = backdrop_fade(bd, camera_pos.to_f32s());
+        let alpha = fades.get(slot).copied().unwrap_or(1.0) * fade;
+        let tint = backdrop_tint_scaled(bd, alpha);
         // Vanilla's early exit for `color.A <= 1` (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:60-63`) -- equivalent to
         // alpha <= 1/255.
         if tint[3] <= 1.0 / 255.0 {
             continue;
         }
-
-        // `Position` for this slot: parsed `x`/`y` plus the `Speed` drift accumulated
-        // since the map loaded (`Parallax.Update`, `references/Celeste.exe.cs.d/Celeste/Parallax.cs:28-30`).
-        let drift = drifts.get(i).copied().unwrap_or(Vec2::ZERO);
-        let position = (bd.x + drift.x.to_f32(), bd.y + drift.y.to_f32());
         let (flip_x, flip_y, additive) = parallax_flags(bd);
         // Vanilla passes `Vector2.Zero` as the origin and the spritebatch turns that into
         // `origin - DrawOffset`; for a trimmed sub-image the packer stored
@@ -443,6 +558,49 @@ fn push_backdrops(
 /// (`references/Celeste.exe.cs.d/Monocle/TileGrid.cs:10`/`references/Celeste.exe.cs.d/Monocle/TileGrid.cs:18`; nothing in vanilla writes it), so this is white.
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
+/// Stable identity of one animated decal within a room. The duplicate ordinal
+/// distinguishes otherwise identical entries without relying on their list index.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct AnimatedDecalBase {
+    foreground: bool,
+    name: String,
+    x_bits: u32,
+    y_bits: u32,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct AnimatedDecalId {
+    base: AnimatedDecalBase,
+    ordinal: usize,
+}
+
+struct AnimatedDecalSpec {
+    id: AnimatedDecalId,
+    frame_count: usize,
+    animation_speed: Fx,
+}
+
+/// Vanilla's per-decal `frame` and `AnimationSpeed`
+/// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:130,140`):
+/// `public float AnimationSpeed = 12f;` and `private float frame;`.
+struct AnimatedDecalState {
+    id: AnimatedDecalId,
+    frame_count: usize,
+    animation_speed: Fx,
+    frame: Fx,
+    previous_frame: Fx,
+}
+
+struct DecalRoomAnimation {
+    decals: Vec<AnimatedDecalState>,
+}
+
+#[derive(Default)]
+struct DecalAnimations {
+    active_room: Option<String>,
+    rooms: HashMap<String, DecalRoomAnimation>,
+}
+
 /// A loaded map session.
 pub struct Session {
     /// The map document (hot reload replaces it wholesale).
@@ -460,6 +618,10 @@ pub struct Session {
     /// same id is a completely different texture in the two tables (`'3'` = snow /
     /// bgBrickRuined).
     pub bg_tilesets: releste_map::TilesetsDoc,
+    /// Animated tile definitions used by foreground-tile overlays.
+    animated_tile_defs: releste_map::AnimatedTilesDoc,
+    /// Per-room animated overlay state, rebuilt with the static tile batches.
+    pub(crate) animated_tiles: crate::tiles::AnimatedTiles,
     /// Player spawn anchor (world coordinates) -- vanilla semantics: the hitbox
     /// **bottom center** (feet). The service subtracts (W/2, H) to get the hitbox
     /// top-left; for provenance see [`vanilla_start`] and `player::PLAYER_W_PX`.
@@ -479,6 +641,11 @@ pub struct Session {
     /// order. `None` means the slot is a static `parallax` image (or a kind that is still
     /// unimplemented), so this costs nothing per frame for normal maps.
     backdrop_effects: RefCell<Vec<Option<crate::backdrop::Effect>>>,
+    /// Per-backdrop `fadeIn` multiplier (vanilla `Parallax.fadeIn`, `references/Celeste.exe.cs.d/Celeste/Parallax.cs:19`),
+    /// parallel to [`Session::backdrop_visible`]. Vanilla seeds it at `1`, then `Parallax.Update` either approaches
+    /// `Visible ? 1 : 0` at `1` per second or snaps to it
+    /// (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:32-39`).
+    backdrop_fades: RefCell<Vec<f32>>,
     /// Per-backdrop `Speed * dt` accumulation since the map loaded. Vanilla starts
     /// `Backdrop.Position` at the parsed `x`/`y` (`references/Celeste.exe.cs.d/Celeste/Backdrop.cs:32`) and `Parallax.Update` adds
     /// `Speed * dt` every tick (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:28-30`), so the render position is
@@ -486,6 +653,12 @@ pub struct Session {
     /// applies immediately instead of restarting the scroll. Index = backgrounds +
     /// foregrounds concatenated in order, parallel to [`Session::backdrop_visible`].
     backdrop_drift: RefCell<Vec<Vec2>>,
+    /// The room `update_backdrop_visibility` last filtered with -- the engine's
+    /// `Session.Level` (vanilla `Level.Session.Level`, `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:126-130`).
+    /// Snow's `IsVisible` fade (`references/Celeste.exe.cs.d/Celeste/Snow.cs:64-70`) must consult the
+    /// **current** room rather than an empty string (audit B4: `OnlyIn` snow was hidden in its own
+    /// rooms and `ExcludeFrom` snow was not excluded from the listed ones).
+    backdrop_room: RefCell<String>,
     /// Keys that warn only once, to avoid spamming every frame.
     warned: RefCell<HashSet<String>>,
     /// Shared grass-banner clock in seconds (`Banner.sineTimer`): every banner adds
@@ -495,6 +668,11 @@ pub struct Session {
     /// deterministically from its index (`Calc.Random.NextFloat()` in vanilla) and
     /// offset by this clock at draw time, so the field itself stays `&self`.
     banner_time: RefCell<Fx>,
+    /// Previous tick's banner clock, used only to smooth high-refresh rendering.
+    banner_prev_time: RefCell<Fx>,
+    /// Independent animation state for the current room's decals. Matching stable
+    /// identities survive document hot reloads; entering another room rebuilds them.
+    decal_animations: RefCell<DecalAnimations>,
 }
 
 /// Bangs are the hair-root texture: `bangs[Sprite.HairFrame]` (references/Celeste.exe.cs.d/Celeste/PlayerHair.cs:132, references/Celeste.exe.cs.d/Celeste/PlayerHair.cs:142), where
@@ -512,6 +690,10 @@ impl Session {
     /// a room where "this image is hidden" keeps the image until the transition ends,
     /// which is exactly vanilla's fade semantics for room-filtered images.
     pub fn update_backdrop_visibility(&self, room: &str, transitioning: bool) {
+        // B4: remember the room so the snow effects' `IsVisible` fade consults the
+        // same current room (`references/Celeste.exe.cs.d/Celeste/Snow.cs:64-70` uses `IsVisible(scene as Level)`,
+        // whose room filter reads `level.Session.Level`).
+        *self.backdrop_room.borrow_mut() = room.to_string();
         let total = self.doc.style.backgrounds.len() + self.doc.style.foregrounds.len();
         let mut vis = self.backdrop_visible.borrow_mut();
         if vis.len() != total {
@@ -567,6 +749,58 @@ impl Session {
         }
     }
 
+    /// Advance the per-backdrop `fadeIn` multiplier (vanilla `Parallax.Update`,
+    /// `references/Celeste.exe.cs.d/Celeste/Parallax.cs:32-39`): with `DoFadeIn` it approaches `Visible ? 1 : 0`
+    /// at one unit per second (`Calc.Approach`, `references/Celeste.exe.cs.d/Monocle/Calc.cs:874-881`),
+    /// otherwise it snaps.
+    ///
+    /// `visible` is the same latched `Backdrop.Visible` the static pass uses, so a room-filtered image
+    /// fades exactly like vanilla; `dt` is one fixed tick.
+    fn advance_backdrop_fade(&self, dt: Fx) {
+        let total = self.doc.style.backgrounds.len() + self.doc.style.foregrounds.len();
+        let mut fades = self.backdrop_fades.borrow_mut();
+        if fades.len() != total {
+            // Vanilla starts every `Parallax.fadeIn` at 1 (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:19`).
+            fades.resize(total, 1.0);
+        }
+        let vis = self.backdrop_visible.borrow();
+        let step = dt.to_f32();
+        for (slot, bd) in self
+            .doc
+            .style
+            .backgrounds
+            .iter()
+            .chain(&self.doc.style.foregrounds)
+            .enumerate()
+        {
+            let target = if vis.get(slot).copied().unwrap_or(true) {
+                1.0
+            } else {
+                0.0
+            };
+            fades[slot] = if bd.fade_in {
+                // `Calc.Approach(fadeIn, target, Engine.DeltaTime)`
+                // (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:34`).
+                let current = fades[slot];
+                if current < target {
+                    (current + step).min(target)
+                } else {
+                    (current - step).max(target)
+                }
+            } else {
+                target
+            };
+        }
+    }
+
+    /// Snapshot the banner clock at the start of every fixed tick, including paused
+    /// and frozen ticks. This keeps render interpolation still when `Scene.Update`
+    /// is skipped (`references/Celeste.exe.cs.d/Monocle/Scene.cs:75-82`).
+    pub(crate) fn sync_banner_interpolation(&self) {
+        let current = *self.banner_time.borrow();
+        *self.banner_prev_time.borrow_mut() = current;
+    }
+
     /// Advance the self-animating backdrop effects by one tick (vanilla
     /// `BackdropRenderer.Update` -> `Backdrop.Update`, `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:134-155` and
     /// `Snow.Update`).
@@ -581,12 +815,16 @@ impl Session {
         // `Position += WindMultiplier * Level.Wind * Engine.DeltaTime` (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:31`,
         // still unported because `Level.Wind` is not modelled).
         self.advance_backdrop_drift(dt);
+        // `Parallax.Update` also advances `fadeIn` from the latched `Visible` flag
+        // (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:32-39`), right after the drift.
+        self.advance_backdrop_fade(dt);
         // `Banner.Update` advances its `sineTimer` by `Engine.DeltaTime` every tick
         // (`references/Celeste.exe.cs.d/Celeste/Decal.cs:44-46`); with `OnlyIfWindy = false` the wind branch is skipped, so
         // `WindMultiplier` stays at 1 and one shared clock covers every banner. Skipping
         // the tick during a freeze falls out of the caller, exactly like vanilla's
         // early-returning `Level.Update`.
-        *self.banner_time.borrow_mut() += dt;
+        // Banner time is advanced separately by `advance_banner_time`: Level skips decal
+        // updates during transitions while BackdropRenderer keeps updating.
         let kinds: Vec<&str> = self
             .doc
             .style
@@ -610,12 +848,115 @@ impl Session {
                 }
             }
         }
-        let visible = self.backdrop_visible.borrow();
+        let room = self.backdrop_room.borrow().clone();
         let mut effects = self.backdrop_effects.borrow_mut();
         for (slot, effect) in effects.iter_mut().enumerate() {
-            let is_visible = visible.get(slot).copied().unwrap_or(true);
+            // Snow's visibleFade follows `Snow.IsVisible(scene as Level)`
+            // (references/Celeste.exe.cs.d/Celeste/Snow.cs:64-77), which is the UNLATCHED room filter -- not
+            // `Backdrop.Visible` (that one is only the render gate, B5). B4: the filter must run
+            // against the current room name, not the empty string, or `OnlyIn`/`ExcludeFrom`
+            // invert for snow.
+            let is_visible = self
+                .doc
+                .style
+                .backgrounds
+                .iter()
+                .chain(&self.doc.style.foregrounds)
+                .nth(slot)
+                .is_none_or(|bd| self.backdrop_is_visible(bd, &room));
             if let Some(effect) = effect {
                 effect.update(is_visible, dt);
+            }
+        }
+    }
+
+    /// Advance decal banner clocks. Vanilla Level skips entity updates while transitioning.
+    /// `references/Celeste.exe.cs.d/Celeste/Decal.cs:44-46`.
+    pub fn advance_banner_time(&self, dt: Fx) {
+        *self.banner_time.borrow_mut() += dt;
+    }
+
+    /// Advance every animated decal in `room_index` by one fixed tick.
+    ///
+    /// Vanilla `Decal.Update` (`references/Celeste.exe.cs.d/Celeste/Decal.cs:505-510`):
+    /// `frame += AnimationSpeed * Engine.DeltaTime;` followed by
+    /// `frame %= textures.Count;`. The service gates this exactly like other entity
+    /// updates, so transition ticks still pause animation. Changing the active room
+    /// discards the old room's states; re-entry therefore starts from initial phases.
+    pub(crate) fn advance_decal_anim_time_in_room(&self, room_index: usize, dt: Fx) {
+        let Some(room_name) = self.doc.rooms.get(room_index).map(|room| room.name.clone()) else {
+            return;
+        };
+        {
+            let mut animations = self.decal_animations.borrow_mut();
+            if animations.active_room.as_deref() != Some(room_name.as_str()) {
+                animations.rooms.clear();
+                animations.active_room = Some(room_name.clone());
+            }
+        }
+        self.reconcile_decal_animations(room_index);
+        let mut animations = self.decal_animations.borrow_mut();
+        let Some(room) = animations.rooms.get_mut(&room_name) else {
+            return;
+        };
+        for decal in &mut room.decals {
+            decal.frame += decal.animation_speed * dt;
+            decal.frame = wrap_decal_frame(decal.frame, decal.frame_count);
+        }
+    }
+
+    /// Reconcile one room after a map reload or before drawing it. Rendering the old and
+    /// new rooms during a transition touches only the requested cache entry; the next
+    /// non-transition advance performs the active-room reset.
+    fn reconcile_decal_animations(&self, room_index: usize) {
+        let Some(room) = self.doc.rooms.get(room_index) else {
+            return;
+        };
+        let specs = animated_decal_specs(self, room);
+        let mut animations = self.decal_animations.borrow_mut();
+        let room_state = animations
+            .rooms
+            .entry(room.name.clone())
+            .or_insert_with(|| DecalRoomAnimation { decals: Vec::new() });
+        let mut previous: HashMap<_, _> = room_state
+            .decals
+            .drain(..)
+            .map(|decal| (decal.id.clone(), decal))
+            .collect();
+        room_state.decals = specs
+            .into_iter()
+            .map(|spec| {
+                let mut decal = match previous.remove(&spec.id) {
+                    Some(decal) => decal,
+                    None => {
+                        let frame = initial_decal_frame(&room.name, &spec.id, spec.frame_count);
+                        AnimatedDecalState {
+                            id: spec.id.clone(),
+                            frame_count: spec.frame_count,
+                            animation_speed: spec.animation_speed,
+                            frame,
+                            previous_frame: frame,
+                        }
+                    }
+                };
+                if decal.frame_count != spec.frame_count {
+                    decal.frame = wrap_decal_frame(decal.frame, spec.frame_count);
+                    decal.previous_frame = decal.frame;
+                }
+                decal.frame_count = spec.frame_count;
+                decal.animation_speed = spec.animation_speed;
+                decal
+            })
+            .collect();
+    }
+
+    /// Snapshot every cached decal frame at the start of every fixed tick, including
+    /// paused and frozen ticks, so old/new transition rooms both remain still.
+    pub(crate) fn sync_decal_anim_interpolation(&self) {
+        let mut animations = self.decal_animations.borrow_mut();
+        for room in animations.rooms.values_mut() {
+            for decal in &mut room.decals {
+                decal.previous_frame = decal.frame;
             }
         }
     }
@@ -623,7 +964,7 @@ impl Session {
     /// The 1x1 opaque-white quad the animated effects are drawn with (vanilla
     /// `Draw.Pixel`, `references/Celeste.exe.cs.d/Monocle/Draw.cs:11,28-34`): the engine reuses Gameplay's
     /// `util\pixel` sprite instead of a dedicated virtual texture.
-    fn pixel_quad(&self, gpu: &GpuRenderer) -> Option<(u32, SpriteUv)> {
+    pub(crate) fn pixel_quad(&self, gpu: &GpuRenderer) -> Option<(u32, SpriteUv)> {
         let (group, sprite) = self.atlas.sprite(crate::backdrop::PIXEL_SPRITE)?;
         let atlas_id = sprites::group_id(&self.atlas, group);
         let (tw, th) = gpu.texture_size(atlas_id)?;
@@ -633,8 +974,9 @@ impl Session {
 
     /// The room-filtering part of vanilla `Backdrop.IsVisible` (`references/Celeste.exe.cs.d/Celeste/Backdrop.cs:104-132`):
     /// `ExcludeFrom` / `OnlyIn` membership tests against the current room name
-    /// (`Session.Level`). flag / dreaming / fade bands are not ported (the converter
-    /// already warns about uncaptured properties).
+    /// (`Session.Level`). flag / dreaming visibility filters are not ported (the converter
+    /// already warns about uncaptured properties). FadeX / FadeY bands are evaluated
+    /// during drawing by `backdrop_fade` and `snow_linear_fade`.
     fn backdrop_is_visible(&self, bd: &Backdrop, room: &str) -> bool {
         if !bd.exclude_from.is_empty() && bd.exclude_from.iter().any(|n| n == room) {
             return false;
@@ -692,6 +1034,19 @@ impl Session {
             }
         };
 
+        let animated_path = paths.animated_tiles();
+        let animated_tile_defs = match releste_map::AnimatedTilesDoc::from_file(&animated_path) {
+            Ok(doc) => doc,
+            Err(e) => {
+                warn!(
+                    path = %animated_path.display(),
+                    error = %e,
+                    "animated tile definitions missing; tile overlays will not draw"
+                );
+                releste_map::AnimatedTilesDoc::default()
+            }
+        };
+
         let (spawn, spawn_room) = vanilla_start(&doc);
         if spawn_room.is_empty() {
             warn!("map has no `player` entity; spawning at the first room origin");
@@ -712,13 +1067,19 @@ impl Session {
             anims,
             tilesets,
             bg_tilesets,
+            animated_tile_defs,
+            animated_tiles: crate::tiles::AnimatedTiles::default(),
             spawn,
             spawn_room,
             backdrop_visible: RefCell::default(),
             backdrop_effects: RefCell::default(),
+            backdrop_fades: RefCell::default(),
             backdrop_drift: RefCell::default(),
+            backdrop_room: RefCell::default(),
             warned: RefCell::default(),
             banner_time: RefCell::new(Fx::zero()),
+            banner_prev_time: RefCell::new(Fx::zero()),
+            decal_animations: RefCell::new(DecalAnimations::default()),
         })
     }
 
@@ -850,13 +1211,19 @@ impl Session {
             anims: crate::sprites::AnimationTable::default(),
             tilesets: releste_map::TilesetsDoc::default(),
             bg_tilesets: releste_map::TilesetsDoc::default(),
+            animated_tile_defs: releste_map::AnimatedTilesDoc::default(),
+            animated_tiles: crate::tiles::AnimatedTiles::default(),
             spawn,
             spawn_room,
             backdrop_visible: RefCell::default(),
             backdrop_effects: RefCell::default(),
+            backdrop_fades: RefCell::default(),
             backdrop_drift: RefCell::default(),
+            backdrop_room: RefCell::default(),
             warned: RefCell::default(),
             banner_time: RefCell::new(Fx::zero()),
+            banner_prev_time: RefCell::new(Fx::zero()),
+            decal_animations: RefCell::new(DecalAnimations::default()),
         }
     }
 
@@ -937,7 +1304,10 @@ impl Session {
                 layer: Layer::Tiles,
                 tint: WHITE,
                 session: self,
-                gpu,
+                tex_size: &tex_size,
+                // M6: `fgtiles` replaces the solids' cells
+                // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:288-292).
+                covered_by: Some(&room.fg_scenery),
             },
         );
         // The background uses a **different** table (`BackgroundTiles.xml`) and vanilla
@@ -953,7 +1323,10 @@ impl Session {
                 layer: Layer::BgTiles,
                 tint: WHITE,
                 session: self,
-                gpu,
+                tex_size: &tex_size,
+                // M6: `bgtiles` replaces the background's cells
+                // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:283-287).
+                covered_by: Some(&room.bg_scenery),
             },
         );
         self.push_entities(&mut out, room, gpu);
@@ -971,6 +1344,14 @@ impl Session {
             &room.fg_decals,
             LAYER_FG_DECAL,
             self,
+            &tex_size,
+        );
+
+        self.animated_tiles = crate::tiles::AnimatedTiles::build(
+            &self.animated_tile_defs,
+            room,
+            &self.tilesets,
+            &self.atlas,
             &tex_size,
         );
 
@@ -996,9 +1377,21 @@ impl Session {
     /// [`Layer::BgTiles`] = -500), and the foreground sits above the player and effects
     /// ([`Layer::Foreground`] = 500 > [`Layer::Effects`] = 300), matching the front/back
     /// layering of vanilla `Backdrop`.
-    pub fn backdrop_draws(&self, gpu: &GpuRenderer, camera_pos: Vec2) -> Vec<SpriteDraw> {
+    ///
+    /// Build backdrop draws with the render camera for wrapping and the unshaken,
+    /// unfloored camera-left X for Snow.Update's FadeX sample.
+    pub(crate) fn backdrop_draws_headless(
+        &self,
+        camera_pos: Vec2,
+        snow_fade_camera_x: f32,
+        pixel: Option<(u32, SpriteUv)>,
+        tex_size: &dyn Fn(u32) -> Option<(u32, u32)>,
+    ) -> Vec<SpriteDraw> {
         let vis = self.backdrop_visible.borrow();
         let drift = self.backdrop_drift.borrow();
+        let fades = self.backdrop_fades.borrow();
+        let effects = self.backdrop_effects.borrow();
+        let bg_count = self.doc.style.backgrounds.len();
         let mut out = Vec::new();
         push_backdrops(
             &mut out,
@@ -1006,10 +1399,15 @@ impl Session {
             Layer::Background.value(),
             BackdropCtx {
                 drifts: &drift,
+                fades: &fades,
                 camera_pos,
+                snow_fade_camera_x,
                 visibility: &vis,
+                effects: &effects,
+                pixel,
                 session: self,
-                gpu,
+                tex_size,
+                slot_base: 0,
             },
         );
         push_backdrops(
@@ -1018,41 +1416,50 @@ impl Session {
             Layer::Foreground.value(),
             BackdropCtx {
                 drifts: &drift,
+                fades: &fades,
                 camera_pos,
+                snow_fade_camera_x,
                 visibility: &vis,
+                effects: &effects,
+                pixel,
                 session: self,
-                gpu,
+                tex_size,
+                // C4: the foreground slots continue the concatenated state arrays.
+                slot_base: bg_count,
             },
         );
-        // Self-animating backdrops (snow) draw one 1x1 quad per particle, layered exactly
-        // where their static siblings sit: the background pass under the tiles and the
-        // foreground pass over the player.
-        if let Some((atlas_id, uv)) = self.pixel_quad(gpu) {
-            let camera = camera_pos.to_f32s();
-            let effects = self.backdrop_effects.borrow();
-            let bg = self.doc.style.backgrounds.len();
-            for (slot, effect) in effects.iter().enumerate() {
-                let Some(effect) = effect else { continue };
-                let layer = if slot < bg {
-                    Layer::Background.value()
-                } else {
-                    Layer::Foreground.value()
-                };
-                effect.push_draws(&mut out, camera, atlas_id, uv, layer);
-            }
-        }
         out
     }
 
-    /// This frame's grass-banner draws (`Decal.Banner`, `references/Celeste.exe.cs.d/Celeste/Decal.cs:12-68`).
+    /// This frame's grass-banner draws (`Decal.Banner`, `references/Celeste.exe.cs.d/Celeste/Decal.cs:12-68`),
+    /// sampled between the previous and current fixed ticks.
     ///
-    /// **Rebuilt every frame** (like [`Session::backdrop_draws`]): each 1-px slice of a
+    /// **Rebuilt every frame** (like [`Session::backdrop_draws_headless`]): each 1-px slice of a
     /// banner sways on its own sine phase, so the slices cannot live in the cached
     /// static list. Vanilla builds the slices once in `MakeBanner` (`references/Celeste.exe.cs.d/Celeste/Decal.cs:372-395`)
     /// and only recomputes the sway offsets per `Render`; recomputing the whole list
     /// here produces the same quads without keeping per-decal state.
-    pub fn grass_draws(
+    ///
+    /// `alpha` is the interpolation progress from the previous tick to this one: vanilla
+    /// advances `sineTimer` in `Banner.Update` and evaluates it in `Banner.Render`
+    /// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:41-65`), so sampling between the two recorded clocks
+    /// keeps the tick state while avoiding 60 Hz jumps on high-refresh displays.
+    pub(crate) fn grass_draws_interpolated(
         &self,
+        tex_size: &dyn Fn(u32) -> Option<(u32, u32)>,
+        room_index: usize,
+        alpha: f32,
+    ) -> Vec<SpriteDraw> {
+        let alpha = Fx::from_f32(alpha.clamp(0.0, 1.0));
+        let previous = *self.banner_prev_time.borrow();
+        let current = *self.banner_time.borrow();
+        let elapsed = previous + (current - previous) * alpha;
+        self.grass_draws_at_time(elapsed, tex_size, room_index)
+    }
+
+    fn grass_draws_at_time(
+        &self,
+        elapsed: Fx,
         tex_size: &dyn Fn(u32) -> Option<(u32, u32)>,
         room_index: usize,
     ) -> Vec<SpriteDraw> {
@@ -1066,6 +1473,7 @@ impl Session {
             &room.bg_decals,
             LAYER_BG_DECAL,
             self,
+            elapsed,
             &tex_size,
             room_index,
             false,
@@ -1076,11 +1484,76 @@ impl Session {
             &room.fg_decals,
             LAYER_FG_DECAL,
             self,
+            elapsed,
             &tex_size,
             room_index,
             true,
         );
         out
+    }
+
+    /// This frame's animated-decal draws (`Decal.Update` / `DecalImage.Render`,
+    /// `references/Celeste.exe.cs.d/Celeste/Decal.cs:505-510` and `:79-82`), sampled
+    /// between each decal's own previous and current fixed-tick frames. The static decal
+    /// list only holds single-frame decals.
+    pub(crate) fn animated_decal_draws_interpolated(
+        &self,
+        tex_size: &dyn Fn(u32) -> Option<(u32, u32)>,
+        room_index: usize,
+        alpha: f32,
+    ) -> Vec<SpriteDraw> {
+        let mut out = Vec::new();
+        let Some(room_name) = self.doc.rooms.get(room_index).map(|room| room.name.clone()) else {
+            return out;
+        };
+        self.reconcile_decal_animations(room_index);
+        let alpha = Fx::from_f32(alpha.clamp(0.0, 1.0));
+        let animations = self.decal_animations.borrow();
+        let Some(room_state) = animations.rooms.get(&room_name) else {
+            return out;
+        };
+        let mut frames = room_state.decals.iter().map(|decal| {
+            // A wrapped current frame is one full cycle ahead of its previous frame for
+            // interpolation purposes, rather than moving backwards through the strip.
+            let current = if decal.frame < decal.previous_frame {
+                decal.frame + Fx::from_int(decal.frame_count as i32)
+            } else {
+                decal.frame
+            };
+            decal.previous_frame + (current - decal.previous_frame) * alpha
+        });
+        self.animated_decal_draws_at_frames(&mut frames, tex_size, room_index, &mut out);
+        out
+    }
+
+    fn animated_decal_draws_at_frames(
+        &self,
+        frames: &mut dyn Iterator<Item = Fx>,
+        tex_size: &dyn Fn(u32) -> Option<(u32, u32)>,
+        room_index: usize,
+        out: &mut Vec<SpriteDraw>,
+    ) {
+        let Some(room) = self.doc.rooms.get(room_index) else {
+            return;
+        };
+        push_animated_decals(
+            out,
+            room,
+            &room.bg_decals,
+            LAYER_BG_DECAL,
+            self,
+            frames,
+            tex_size,
+        );
+        push_animated_decals(
+            out,
+            room,
+            &room.fg_decals,
+            LAYER_FG_DECAL,
+            self,
+            frames,
+            tex_size,
+        );
     }
 
     /// The map style's clear color (`<Style color="#rrggbb">`, `references/Celeste.exe.cs.d/Celeste/MapData.cs:159`).
@@ -1129,10 +1602,13 @@ impl Session {
         hair: sprites::HairFrame,
         nodes: &[Vec2],
         skin: crate::skin::PlayerHairSkin,
+        // V7: `Player`'s `IsTired && flash` state (references/Celeste.exe.cs.d/Celeste/Player.cs:1374-1383);
+        // while set, the body sprite renders with `Color.Red` instead of white.
+        tired_flashing: bool,
     ) -> Vec<SpriteDraw> {
         let facing: f32 = if flip_x { -1.0 } else { 1.0 }; // Facings.Left = -1
         let anchor = pos + Vec2::from_f32s(crate::player::PLAYER_W * 0.5, crate::player::PLAYER_H);
-        let body = self.body_draw(tex_size, anchor, flip_x, scale, body_sprite);
+        let body = self.body_draw(tex_size, anchor, flip_x, scale, body_sprite, tired_flashing);
 
         // `PlayerHair.Render` returns immediately when the frame has no hair
         // (`if (!Sprite.HasHair) return;`, references/Celeste.exe.cs.d/Celeste/PlayerHair.cs:103). `HasHair` is per **frame**
@@ -1254,6 +1730,7 @@ impl Session {
         flip_x: bool,
         scale: [f32; 2],
         body_sprite_name: Option<&str>,
+        tired_flashing: bool,
     ) -> Option<SpriteDraw> {
         let (group, sprite) = self
             .atlas
@@ -1288,7 +1765,13 @@ impl Session {
                 uv,
             )
             .with_layer(Layer::Player.value())
-            .with_color(WHITE)
+            // V7: `if (IsTired && flash) Sprite.Color = Color.Red; else Sprite.Color = Color.White;`
+            // (references/Celeste.exe.cs.d/Celeste/Player.cs:1374-1383).
+            .with_color(if tired_flashing {
+                [1.0, 0.0, 0.0, 1.0]
+            } else {
+                WHITE
+            })
             .with_flip_x(flip_x),
         )
     }
@@ -1476,6 +1959,11 @@ impl Session {
         for ty in 0..rows {
             for tx in 0..cols {
                 let (col, row) = coords[(ty as usize) * (cols as usize) + (tx as usize)];
+                // No mask matched: vanilla draws no tile for that cell
+                // (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`).
+                if releste_map::autotiler::is_no_tile((col, row)) {
+                    continue;
+                }
                 let cell = sprites::tile_cell(sprite, col, row);
                 let uv = GpuRenderer::uv_for_sprite(&cell, tex);
                 let pos = anchor + Vec2::from_f32s(tx as f32 * TILE, ty as f32 * TILE);
@@ -1702,7 +2190,23 @@ struct TileDrawCtx<'a> {
     layer: Layer,
     tint: [f32; 4],
     session: &'a Session,
-    gpu: &'a GpuRenderer,
+    /// Texture-group pixel sizes, from the uploaded textures (a closure so the
+    /// pass is unit-testable headless).
+    tex_size: &'a dyn Fn(u32) -> Option<(u32, u32)>,
+    /// M6: the decoration grid that **replaces** this layer's cells (`fgtiles` for the
+    /// solids, `bgtiles` for the background), or `None` when nothing overlays it.
+    ///
+    /// Vanilla does not draw the scenery on top: `LevelLoader` calls
+    /// `solidTiles.Tiles.Overlay(GFX.SceneryTiles, tiles2, ...)` /
+    /// `backgroundTiles.Tiles.Overlay(...)` (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:283-293), and
+    /// `TileGrid.Overlay` assigns `Tiles[x, y] = tileset[tiles[i, j]]` for every cell whose
+    /// overlay value is `>= 0` (references/Celeste.exe.cs.d/Monocle/TileGrid.cs:47-58) -- the base autotile art is
+    /// **replaced**, so its pixels are gone (a transparent scenery pixel shows whatever is
+    /// further back, not the old tile). The engine keeps the base grid for physics
+    /// (vanilla's collider comes from the `VirtualMap`, built before the overlay,
+    /// references/Celeste.exe.cs.d/Celeste/SolidTiles.cs:23-45); visually every cell covered by a
+    /// non-empty scenery entry must skip its base tile draw.
+    covered_by: Option<&'a releste_map::Tileset>,
 }
 
 fn push_tiles(
@@ -1721,6 +2225,13 @@ fn push_tiles(
             let value = tiles.get(tx, ty).unwrap_or(0);
             if value == 0 {
                 continue; // 0 = empty
+            }
+            // M6: a non-empty scenery cell replaces this base tile entirely.
+            if ctx
+                .covered_by
+                .is_some_and(|cover| cover.get(tx, ty).unwrap_or(0) != 0)
+            {
+                continue;
             }
             let id = releste_map::tile_char(value);
             let Some(def) = defs.def(id) else {
@@ -1743,10 +2254,15 @@ fn push_tiles(
                 continue;
             };
             let atlas_id = sprites::group_id(&ctx.session.atlas, group);
-            let Some((tw, th)) = ctx.gpu.texture_size(atlas_id) else {
+            let Some((tw, th)) = (ctx.tex_size)(atlas_id) else {
                 continue; // texture not uploaded (unconverted .data); load_atlas already warned
             };
             let (col, row) = coords[(ty as usize) * (tiles.width as usize) + (tx as usize)];
+            // No mask matched: vanilla leaves that cell empty
+            // (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`).
+            if releste_map::autotiler::is_no_tile((col, row)) {
+                continue;
+            }
             let cell = sprites::tile_cell(sprite, col, row);
             let uv = GpuRenderer::uv_for_sprite(&cell, Vec2::from_f32s(tw as f32, th as f32));
 
@@ -1859,8 +2375,14 @@ fn push_decals(
             // `Decal.Added` (`references/Celeste.exe.cs.d/Celeste/Decal.cs:164-176`) replaces the static
             // `DecalImage` of the four `generic/grass_a..d` decals with a swaying
             // `Banner` component (`MakeBanner(2f, 2f, 1, 0.05f, easeDown: false, -2f)`),
-            // so they must not join the cached static list; [`Session::grass_draws`]
+            // so they must not join the cached static list; [`Session::grass_draws_interpolated`]
             // emits them per frame instead.
+            continue;
+        }
+        if animated_decal_frame_count(session, &decal.texture) > 1 {
+            // D1: a multi-frame decal animates (`Decal.Update`,
+            // `references/Celeste.exe.cs.d/Celeste/Decal.cs:504-508`), so it cannot join the cached static list;
+            // [`Session::animated_decal_draws_interpolated`] emits it per frame instead.
             continue;
         }
         let Some((group, sprite)) = session.atlas.sprite(&decal.texture) else {
@@ -1904,6 +2426,208 @@ fn push_decals(
     }
 }
 
+/// The number of animation frames a decal's (name-stripped) texture group has in the
+/// atlas. The vanilla `Decal` constructor resolves `Name = Regex.Replace("decals/" +
+/// no-extension-texture, "\\d+$", "")` and loads `GFX.Game.GetAtlasSubtextures(Name)`
+/// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:152-161`); `Decal.Update` only animates when `textures.Count > 1`
+/// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:504-506`). A missing group counts as 1 so the decal falls back to
+/// the exact-texture static path (which reports its own atlas warning).
+fn animated_decal_frame_count(session: &Session, texture: &str) -> usize {
+    let name = decal_animation_name(texture);
+    session.atlas.sprites_with_prefix(&name).count().max(1)
+}
+
+/// Build the stable identities and per-decal speeds in draw order: background first,
+/// then foreground. A duplicate ordinal distinguishes decals with identical properties.
+fn animated_decal_specs(session: &Session, room: &Room) -> Vec<AnimatedDecalSpec> {
+    let mut specs = Vec::new();
+    let mut ordinals: HashMap<AnimatedDecalBase, usize> = HashMap::new();
+    for (foreground, decals) in [
+        (false, room.bg_decals.as_slice()),
+        (true, room.fg_decals.as_slice()),
+    ] {
+        for decal in decals {
+            if is_banner_decal(&decal.texture) {
+                continue;
+            }
+            let frame_count = animated_decal_frame_count(session, &decal.texture);
+            if frame_count <= 1 {
+                continue;
+            }
+            let base = AnimatedDecalBase {
+                foreground,
+                name: decal_animation_name(&decal.texture),
+                x_bits: decal.x.to_bits(),
+                y_bits: decal.y.to_bits(),
+            };
+            let ordinal = ordinals.entry(base.clone()).or_insert(0);
+            let id = AnimatedDecalId {
+                base: base.clone(),
+                ordinal: *ordinal,
+            };
+            *ordinal += 1;
+            specs.push(AnimatedDecalSpec {
+                animation_speed: decal_animation_speed(&id.base.name),
+                id,
+                frame_count,
+            });
+        }
+    }
+    specs
+}
+
+/// Default 12 fps is `AnimationSpeed = 12f`
+/// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:130`); the farewell final flag's
+/// `AnimationSpeed = 6f;` override is at
+/// `references/Celeste.exe.cs.d/Celeste/Decal.cs:357-359`.
+fn decal_animation_speed(name: &str) -> Fx {
+    let frames_per_second = if name == "decals/10-farewell/finalflag" {
+        FINAL_FLAG_FRAMES_PER_SECOND
+    } else {
+        ANIMATED_DECAL_FRAMES_PER_SECOND
+    };
+    Fx::from_int(frames_per_second)
+}
+
+/// Initial phase for farewell's glitch decals. Vanilla matches `10-farewell/glitch_a_`,
+/// `10-farewell/glitch_b_`, and `10-farewell/glitch_c`, then executes
+/// `frame = Calc.Random.NextFloat(textures.Count);`
+/// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:338-342`).
+///
+/// Releste deliberately substitutes an engine-specific identity hash for global
+/// `Calc.Random`: construction order and unrelated decals then cannot change replay or
+/// headless-test results, and leaving/re-entering a room reproduces the same phase.
+fn initial_decal_frame(room_name: &str, id: &AnimatedDecalId, frame_count: usize) -> Fx {
+    if !matches!(
+        id.base.name.as_str(),
+        "decals/10-farewell/glitch_a_"
+            | "decals/10-farewell/glitch_b_"
+            | "decals/10-farewell/glitch_c"
+    ) {
+        return Fx::zero();
+    }
+
+    // FNV-1a followed by the SplitMix64 finalizer: fixed, platform-independent integer
+    // operations, with explicit separators so concatenated identity fields cannot alias.
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut absorb = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    };
+    absorb(room_name.as_bytes());
+    absorb(&[0]);
+    absorb(&[u8::from(id.base.foreground)]);
+    absorb(id.base.name.as_bytes());
+    absorb(&id.base.x_bits.to_le_bytes());
+    absorb(&id.base.y_bits.to_le_bytes());
+    absorb(&(id.ordinal as u64).to_le_bytes());
+    hash = hash.wrapping_add(0x9e3779b97f4a7c15);
+    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d049bb133111eb);
+    hash ^= hash >> 31;
+    Fx::from_bits((hash & 0xffff) as i32) * Fx::from_int(frame_count as i32)
+}
+
+/// Apply vanilla's per-decal `frame %= textures.Count;`
+/// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:509-510`) in Q16.16.
+fn wrap_decal_frame(frame: Fx, frame_count: usize) -> Fx {
+    let modulus = (frame_count as i64) << Fx::FRACTIONAL_BITS;
+    if modulus <= 0 {
+        return Fx::zero();
+    }
+    Fx::from_bits((i64::from(frame.bits()).rem_euclid(modulus)) as i32)
+}
+
+/// Emits one quad per multi-frame decal, sampled from that decal's interpolated
+/// `frame`. `DecalImage.Render` (`references/Celeste.exe.cs.d/Celeste/Decal.cs:79-82`):
+/// `Decal.textures[(int)Decal.frame].DrawCentered(Decal.Position, Color.White, Decal.scale);`.
+/// Geometry, mirroring and trim handling are identical to [`push_decals`].
+fn push_animated_decals(
+    out: &mut Vec<SpriteDraw>,
+    room: &Room,
+    decals: &[releste_map::Decal],
+    layer: i32,
+    session: &Session,
+    frames: &mut dyn Iterator<Item = Fx>,
+    tex_size: &dyn Fn(u32) -> Option<(u32, u32)>,
+) {
+    for decal in decals {
+        if is_banner_decal(&decal.texture) {
+            continue;
+        }
+        let count = animated_decal_frame_count(session, &decal.texture);
+        if count <= 1 {
+            continue;
+        }
+        let Some(frame) = frames.next() else {
+            break;
+        };
+        let name = decal_animation_name(&decal.texture);
+        let sprites: Vec<_> = session.atlas.sprites_with_prefix(&name).collect();
+        // `(int)Decal.frame` selects the current texture
+        // (`references/Celeste.exe.cs.d/Celeste/Decal.cs:79-82`); the modulo also covers
+        // the unwrapped interpolation frame at a cycle boundary.
+        let index = (frame.floor().rem_euclid(count as i32)) as usize;
+        let Some((group, sprite)) = sprites.get(index) else {
+            continue;
+        };
+        let sprite = *sprite;
+        let group = *group;
+        let atlas_id = sprites::group_id(&session.atlas, group);
+        let Some((tw, th)) = tex_size(atlas_id) else {
+            continue;
+        };
+        let uv = GpuRenderer::uv_for_sprite(sprite, Vec2::from_f32s(tw as f32, th as f32));
+        let (w, h) = (f32::from(sprite.w), f32::from(sprite.h));
+        let (fw, fh) = sprite.frame_size();
+        let origin = sprites::origin_in_trim(sprite, (fw * 0.5, fh * 0.5));
+        let sx = decal.scale_x.abs();
+        let sy = decal.scale_y.abs();
+        let flip_x = decal.scale_x < 0.0;
+        let offset_x = if flip_x { w - origin.0 } else { origin.0 };
+        let anchor = Vec2::from_f32s(room.bounds.x + decal.x, room.bounds.y + decal.y);
+        out.push(
+            SpriteDraw::new(
+                atlas_id,
+                anchor - Vec2::from_f32s(offset_x * sx, origin.1 * sy),
+                Vec2::from_f32s(w * sx, h * sy),
+                uv,
+            )
+            .with_layer(layer)
+            .with_color(WHITE)
+            .with_flip_x(flip_x),
+        );
+    }
+}
+/// Vanilla `Decal` constructor name normalisation
+/// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:152-161`):
+/// `"decals/" + texture-without-extension`, separators normalised to `/`, then
+/// `Regex.Replace(input, "\\d+$", "")` strips **all** trailing digits.
+///
+/// The atlas lookup uses the stripped name, so `decals/1-farewell/glitch_a_0` and
+/// `..._1` resolve to one animation group `decals/1-farewell/glitch_a_` -- that
+/// stripped form is what [`SpriteAtlas::sprites_with_prefix`] fans out into frames.
+fn decal_animation_name(texture: &str) -> String {
+    let mut name = texture.replace('\\', "/");
+    if let Some(dot) = name.rfind('.') {
+        // `Path.GetExtension` is the text after the last dot with no separator in it;
+        // a dot inside a directory component is not an extension.
+        if !name[dot + 1..].contains('/') {
+            name.truncate(dot);
+        }
+    }
+    if !name.starts_with("decals/") {
+        name.insert_str(0, "decals/");
+    }
+    let stripped = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    if stripped.is_empty() || stripped == "decals/" {
+        name
+    } else {
+        stripped.to_string()
+    }
+}
 /// `Decal.Added` (`references/Celeste.exe.cs.d/Celeste/Decal.cs:164-176`) lowercases the decal name, strips the
 /// `decals/` prefix and maps `generic/grass_a..d` to `MakeBanner(2f, 2f, 1, 0.05f,
 /// easeDown: false, -2f)` -- those four render as swaying banners, not static images.
@@ -1939,11 +2663,11 @@ fn push_grass_banners(
     decals: &[releste_map::Decal],
     layer: i32,
     session: &Session,
+    elapsed: Fx,
     tex_size: &dyn Fn(u32) -> Option<(u32, u32)>,
     room_index: usize,
     foreground: bool,
 ) {
-    let elapsed = session.banner_time.borrow();
     for (index, decal) in decals.iter().enumerate() {
         if !is_banner_decal(&decal.texture) {
             continue;
@@ -1981,7 +2705,7 @@ fn push_grass_banners(
         // deterministically from the decal's identity instead, so replays and headless
         // screenshots stay stable.
         let phase = banner_phase(room_index, foreground, index);
-        let sine_timer = *elapsed + phase;
+        let sine_timer = elapsed + phase;
         let anchor = Vec2::from_f32s(room.bounds.x + decal.x, room.bounds.y + decal.y);
         for i in 0..count as i32 {
             let i = i as f32;
@@ -2190,13 +2914,19 @@ mod tests {
             anims: crate::sprites::AnimationTable::default(),
             tilesets: releste_map::TilesetsDoc::default(),
             bg_tilesets: releste_map::TilesetsDoc::default(),
+            animated_tile_defs: releste_map::AnimatedTilesDoc::default(),
+            animated_tiles: crate::tiles::AnimatedTiles::default(),
             spawn: Vec2::from_f32s(-56.0, 136.0),
             spawn_room: "lvl_-1".into(),
             backdrop_visible: RefCell::default(),
             backdrop_effects: RefCell::default(),
+            backdrop_fades: RefCell::default(),
             backdrop_drift: RefCell::default(),
+            backdrop_room: RefCell::default(),
             warned: RefCell::default(),
             banner_time: RefCell::new(Fx::zero()),
+            banner_prev_time: RefCell::new(Fx::zero()),
+            decal_animations: RefCell::new(DecalAnimations::default()),
         }
     }
 
@@ -2335,6 +3065,284 @@ mod tests {
         assert!(fg.is_foreground());
     }
 
+    /// B4: snow's `visibleFade` must follow `IsVisible` **filtered by the current room**
+    /// (references/Celeste.exe.cs.d/Celeste/Snow.cs:64-70 -> references/Celeste.exe.cs.d/Celeste/Backdrop.cs:126-130,
+    /// which reads `level.Session.Level`). The earlier repair passed an empty room name, so
+    /// `only=` snow was invisible in its own rooms and `exclude=` snow was never excluded.
+    ///
+    /// B5 (render gate, references/Celeste.exe.cs.d/Celeste/BackdropRenderer.cs:99-117): while
+    /// latched `Visible == false` nothing renders; the fade itself approaches from the *unlatched*
+    /// filter. The fade reaching 0 for an excluded room proves the filter source; the gate itself
+    /// is the shared `visibility.get(slot)` check in `push_backdrops` (C4's slot math), exercised
+    /// through the render path with a GPU.
+    #[test]
+    fn snow_visibility_fade_follows_the_current_room() {
+        let mut doc = MapDocument::default();
+        let mut snow = Backdrop::new("snowbg");
+        // Vanilla default (references/Celeste.exe.cs.d/Celeste/Backdrop.cs:77): InstantIn = true.
+        snow.only_in = vec!["lvl_in".to_string()];
+        doc.style.backgrounds.push(snow);
+        doc.rooms.push(Room {
+            name: "lvl_in".into(),
+            bounds: RectDef {
+                x: 0.0,
+                y: 0.0,
+                w: 320.0,
+                h: 180.0,
+            },
+            ..Default::default()
+        });
+        doc.rooms.push(Room {
+            name: "lvl_out".into(),
+            bounds: RectDef {
+                x: 320.0,
+                y: 0.0,
+                w: 320.0,
+                h: 180.0,
+            },
+            ..Default::default()
+        });
+        let session = Session::from_doc(doc, "test");
+        let dt = Fx::from_bits(Fx::DT_ONE_SIXTIETH);
+        let fade = || {
+            let effects = session.backdrop_effects.borrow();
+            match effects[0].as_ref().expect("snowbg effect") {
+                crate::backdrop::Effect::Snow(snow) => snow.visible_fade(),
+            }
+        };
+
+        // In the listed room: fade approaches 1.
+        session.update_backdrop_visibility("lvl_in", false);
+        for _ in 0..60 {
+            session.update_backdrop_effects(dt);
+        }
+        assert_eq!(
+            fade(),
+            Fx::one(),
+            "only= includes the room -> fully visible"
+        );
+
+        // In another room: approaches 0 over 0.5s (dt*2 ramp, references/Celeste.exe.cs.d/Celeste/Snow.cs:74-77).
+        session.update_backdrop_visibility("lvl_out", false);
+        for _ in 0..31 {
+            session.update_backdrop_effects(dt);
+        }
+        assert_eq!(fade(), Fx::zero(), "only= excludes this room -> faded out");
+
+        // Back to the listed room: fades in again. With the old empty-room argument the
+        // first assertion would already have failed.
+        session.update_backdrop_visibility("lvl_in", false);
+        for _ in 0..31 {
+            session.update_backdrop_effects(dt);
+        }
+        assert_eq!(
+            fade(),
+            Fx::one(),
+            "re-entering the listed room fades back in"
+        );
+    }
+
+    /// C4: the foreground slots index the **concatenated** state arrays, so hiding the
+    /// background slot must not disturb the foreground's own state (vanilla keeps the
+    /// state on each `Backdrop` object, references/Celeste.exe.cs.d/Celeste/BackdropRenderer.cs:28-33; the old local-index
+    /// bug made every foreground entry read a background entry's visibility).
+    #[test]
+    fn foreground_backdrops_use_their_own_slots() {
+        use crate::backdrop::Effect;
+        let mut doc = MapDocument::default();
+        let mut bg = Backdrop::new("snowbg");
+        bg.only_in = vec!["lvl_a".to_string()];
+        doc.style.backgrounds.push(bg);
+        doc.style.foregrounds.push(Backdrop::new("snowfg"));
+        let session = Session::from_doc(doc, "test");
+        let dt = Fx::from_bits(Fx::DT_ONE_SIXTIETH);
+
+        // In lvl_b slot 0 is filtered out while slot 1 has no filter: with the bug,
+        // the foreground snow read slot 0's visibility and faded out with it.
+        session.update_backdrop_visibility("lvl_b", false);
+        for _ in 0..31 {
+            session.update_backdrop_effects(dt);
+        }
+        let effects = session.backdrop_effects.borrow();
+        let Effect::Snow(bg_snow) = effects[0].as_ref().expect("bg snow effect");
+        let Effect::Snow(fg_snow) = effects[1].as_ref().expect("fg snow effect");
+        assert_eq!(
+            bg_snow.visible_fade(),
+            Fx::zero(),
+            "slot 0 is filtered out of lvl_b"
+        );
+        assert_eq!(
+            fg_snow.visible_fade(),
+            Fx::one(),
+            "slot 1 must keep its own visibility, not slot 0's (C4)"
+        );
+    }
+
+    /// B5: `BackdropRenderer.Render` only renders while `backdrop.Visible`
+    /// (references/Celeste.exe.cs.d/Celeste/BackdropRenderer.cs:96-117), so a latched-invisible slot draws nothing
+    /// at all -- the shared gate is the per-slot `visibility.get(slot)` check in
+    /// [`push_backdrops`].
+    #[test]
+    fn snow_hidden_backdrop_is_not_rendered() {
+        let mut doc = MapDocument::default();
+        doc.style.backgrounds.push(Backdrop::new("snowbg"));
+        let session = Session::from_doc(doc, "test");
+        let dt = Fx::from_bits(Fx::DT_ONE_SIXTIETH);
+        session.update_backdrop_visibility("lvl_0", false);
+        session.update_backdrop_effects(dt); // instantiate the Snow effect
+        let pixel = Some((1u32, ((0.0f32, 0.0), (1.0, 1.0))));
+        let draws = |visible: bool| {
+            *session.backdrop_visible.borrow_mut() = vec![visible];
+            let vis = session.backdrop_visible.borrow();
+            let drift = session.backdrop_drift.borrow();
+            let fades = session.backdrop_fades.borrow();
+            let effects = session.backdrop_effects.borrow();
+            let mut out = Vec::new();
+            push_backdrops(
+                &mut out,
+                &session.doc.style.backgrounds,
+                Layer::Background.value(),
+                BackdropCtx {
+                    drifts: &drift,
+                    fades: &fades,
+                    camera_pos: Vec2::ZERO,
+                    snow_fade_camera_x: 0.0,
+                    visibility: &vis,
+                    effects: &effects,
+                    pixel,
+                    session: &session,
+                    tex_size: &|_| Some((4u32, 4u32)),
+                    slot_base: 0,
+                },
+            );
+            out
+        };
+        assert!(
+            draws(false).is_empty(),
+            "a latched-invisible backdrop must draw nothing (B5)"
+        );
+        let visible = draws(true);
+        assert!(
+            !visible.is_empty(),
+            "the visible slot still renders its snow quads"
+        );
+        assert_eq!(visible[0].layer, Layer::Background.value());
+    }
+
+    /// M6: a non-empty scenery cell **replaces** the underlying autotile cell, so the
+    /// base tile must not draw there (`TileGrid.Overlay` assigns the cell,
+    /// references/Celeste.exe.cs.d/Monocle/TileGrid.cs:47-58; the base art is gone, transparent scenery pixels included).
+    #[test]
+    fn scenery_cells_replace_the_underlying_autotile() {
+        use releste_render::atlas::{Sprite, TextureGroup, TextureKind};
+        // One 8x8 tile art cell.
+        let sheet = Sprite {
+            name: "tilesets\\test".into(),
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 8,
+            origin_x: 0,
+            origin_y: 0,
+            frame_w: 8,
+            frame_h: 8,
+            source: None,
+        };
+        let mut session = seam_session();
+        session.atlas = SpriteAtlas::new(
+            AtlasDescriptor {
+                name: "Test".into(),
+                version: 0,
+                links: Vec::new(),
+                textures: vec![TextureGroup {
+                    name: "Test0".into(),
+                    kind: TextureKind::Png,
+                    source: "atlas/Test/Test0.png".into(),
+                    width: Some(8),
+                    height: Some(8),
+                    sprites: vec![sheet],
+                }],
+            },
+            Path::new("/nonexistent"),
+        );
+        // An all-wildcard mask so every cell autotiles to (0, 0).
+        let mut defs = releste_map::TilesetsDoc::default();
+        defs.tilesets.insert(
+            "1".into(),
+            releste_map::TilesetDef {
+                path: "tilesets/test".into(),
+                masks: vec![releste_map::MaskEntry {
+                    mask: [2; 9],
+                    tiles: vec![(0, 0)],
+                    sprites: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        let tiles = Tileset {
+            atlas: "Test".into(),
+            width: 2,
+            height: 1,
+            tiles: vec![1, 1],
+        };
+        // `fgtiles` scenery: cell (0,0) holds sheet index 0 (stored 1), (1,0) empty.
+        let cover = Tileset {
+            atlas: "Scenery".into(),
+            width: 2,
+            height: 1,
+            tiles: vec![1, 0],
+        };
+        let room = Room {
+            name: "lvl_0".into(),
+            bounds: RectDef {
+                x: 0.0,
+                y: 0.0,
+                w: 16.0,
+                h: 8.0,
+            },
+            ..Default::default()
+        };
+        let size = |_id: u32| Some((8u32, 8u32));
+
+        let mut out = Vec::new();
+        push_tiles(
+            &mut out,
+            &room,
+            &tiles,
+            &defs,
+            TileDrawCtx {
+                layer: Layer::Tiles,
+                tint: WHITE,
+                session: &session,
+                tex_size: &size,
+                covered_by: Some(&cover),
+            },
+        );
+        assert_eq!(out.len(), 1, "the covered cell must not draw (M6)");
+        assert_eq!(
+            out[0].position,
+            Vec2::from_f32s(8.0, 0.0),
+            "only the uncovered cell (1,0) draws"
+        );
+
+        // Without the overlay both autotile cells draw -- the skip is the covered
+        // check, not something else.
+        let mut full = Vec::new();
+        push_tiles(
+            &mut full,
+            &room,
+            &tiles,
+            &defs,
+            TileDrawCtx {
+                layer: Layer::Tiles,
+                tint: WHITE,
+                session: &session,
+                tex_size: &size,
+                covered_by: None,
+            },
+        );
+        assert_eq!(full.len(), 2, "without the overlay both cells draw");
+    }
     /// Build a `parallax` backdrop.
     fn parallax_bd(x: f32, y: f32, scroll: (f32, f32), loops: (bool, bool)) -> Backdrop {
         let mut bd = Backdrop::new("parallax");
@@ -2521,16 +3529,88 @@ mod tests {
     fn backdrop_tint_matches_parse_semantics() {
         let mut bd = parallax_bd(0.0, 0.0, (1.0, 1.0), (true, true));
         assert_eq!(
-            backdrop_tint(&bd),
+            backdrop_tint_scaled(&bd, 1.0),
             [1.0; 4],
             "unset color falls back to white"
         );
 
         bd.color = [140, 140, 140, 140]; // `alpha=0.55` x white, 0-Intro's bg0
-        let tint = backdrop_tint(&bd);
+        let tint = backdrop_tint_scaled(&bd, 1.0);
         for c in tint {
             assert!((c - 140.0 / 255.0).abs() < 1e-6, "tint channel {c}");
         }
+
+        // `color *= num` only when `num < 1` (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:56-59`).
+        let faded = backdrop_tint_scaled(&bd, 0.5);
+        for c in faded {
+            assert!((c - 140.0 / 255.0 * 0.5).abs() < 1e-6, "faded channel {c}");
+        }
+    }
+
+    /// B3: the fade bands multiply `Calc.ClampedMap` over the segments, fed with the floored
+    /// camera position plus half a screen (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:44-54`,
+    /// `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:36-44`).
+    #[test]
+    fn fade_bands_scale_the_backdrop_alpha_by_camera_position() {
+        let mut bd = parallax_bd(0.0, 0.0, (1.0, 1.0), (true, true));
+        // A band that fades the left 40px of the view away: at camera x = 0 the viewport centre
+        // is x = 160, so `ClampedMap(160, -40, 0, 0, 1)` = 1 (fully visible).
+        bd.fade_x = vec![releste_map::FadeSegment {
+            pos_from: -40.0,
+            pos_to: 0.0,
+            from: 0.0,
+            to: 1.0,
+        }];
+        assert_eq!(backdrop_fade(&bd, (0.0, 0.0)), 1.0);
+        // At camera x = -200 the centre sits at -40, the band start -> 0.
+        assert_eq!(backdrop_fade(&bd, (-200.0, 0.0)), 0.0);
+        // Halfway through the band: centre at -20 needs camera x = -180.
+        let half = backdrop_fade(&bd, (-180.0, 0.0));
+        assert!((half - 0.5).abs() < 1e-3, "expected 0.5, got {half}");
+        // No bands -> no extra alpha.
+        bd.fade_x.clear();
+        assert_eq!(backdrop_fade(&bd, (-180.0, 0.0)), 1.0);
+    }
+
+    /// B3: `fadeIn` approaches `Visible ? 1 : 0` at one unit per second
+    /// (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:32-39`), while a backdrop without the flag snaps.
+    #[test]
+    fn fade_in_approaches_the_visibility_over_a_second() {
+        let mut doc = MapDocument::default();
+        let mut bd = Backdrop::new("parallax");
+        bd.texture = "bgs/00/bg0".into();
+        bd.fade_in = true;
+        bd.exclude_from = vec!["lvl_0".to_string()];
+        doc.style.backgrounds.push(bd);
+        doc.rooms.push(Room {
+            name: "lvl_0".into(),
+            bounds: RectDef {
+                x: 0.0,
+                y: 0.0,
+                w: 320.0,
+                h: 180.0,
+            },
+            ..Default::default()
+        });
+        let session = Session::from_doc(doc, "test");
+        let tick = Fx::from_bits(Fx::DT_ONE_SIXTIETH);
+        session.update_backdrop_visibility("lvl_0", false);
+
+        // 30 ticks = 0.5s: half of the way from 1 to 0.
+        for _ in 0..30 {
+            session.update_backdrop_effects(tick);
+        }
+        let half = session.backdrop_fades.borrow()[0];
+        assert!(
+            (half - 0.5).abs() < 0.02,
+            "after 0.5s expected ~0.5, got {half}"
+        );
+
+        // A further second reaches 0 and stays there.
+        for _ in 0..90 {
+            session.update_backdrop_effects(tick);
+        }
+        assert_eq!(session.backdrop_fades.borrow()[0], 0.0);
     }
 
     /// Wire: `Wire.Render` draws segment by segment, the segments join end to end and
@@ -2932,6 +4012,7 @@ frame_h = 9
             fg_decals: Vec::new(),
             bg_scenery: Tileset::default(),
             fg_scenery: Tileset::default(),
+            ..Default::default()
         };
         room.fg_scenery = grid.clone();
 
@@ -3024,6 +4105,7 @@ frame_h = 9
             fg_decals: Vec::new(),
             bg_scenery: Tileset::default(),
             fg_scenery: Tileset::default(),
+            ..Default::default()
         };
         let decal = |scale_x: f32| releste_map::Decal {
             texture: "decals/0-prologue/sign".into(),
@@ -3120,6 +4202,353 @@ frame_h = 9
         );
     }
 
+    /// D1: a multi-frame decal animates (`Decal.Update`,
+    /// `references/Celeste.exe.cs.d/Celeste/Decal.cs:504-511`) and must not join the cached static list;
+    /// the name strips its trailing digits (`Decal` constructor, `:152-161`) so
+    /// `glitch_0`/`glitch_1` resolve as one two-frame group.
+    #[test]
+    fn animated_decals_leave_the_static_list_and_pick_frames() {
+        use releste_render::atlas::{Sprite, TextureGroup, TextureKind};
+        let sprite = |name: &str, y: i16| Sprite {
+            name: name.into(),
+            x: 5,
+            y,
+            w: 4,
+            h: 4,
+            origin_x: 0,
+            origin_y: 0,
+            frame_w: 4,
+            frame_h: 4,
+            source: None,
+        };
+        let mut session = seam_session();
+        session.atlas = SpriteAtlas::new(
+            AtlasDescriptor {
+                name: "Test".into(),
+                version: 0,
+                links: Vec::new(),
+                textures: vec![TextureGroup {
+                    name: "Test0".into(),
+                    kind: TextureKind::Png,
+                    source: "atlas/Test/Test0.png".into(),
+                    width: Some(256),
+                    height: Some(256),
+                    sprites: vec![
+                        sprite("decals\\test\\glitch_0", 10),
+                        sprite("decals\\test\\glitch_1", 20),
+                    ],
+                }],
+            },
+            Path::new("/nonexistent"),
+        );
+        let room = Room {
+            name: "lvl_0".into(),
+            bounds: RectDef {
+                x: 0.0,
+                y: 0.0,
+                w: 320.0,
+                h: 180.0,
+            },
+            tiles: Tileset::default(),
+            bg: Tileset::default(),
+            entities: Vec::new(),
+            triggers: Vec::new(),
+            script: None,
+            bg_decals: Vec::new(),
+            fg_decals: Vec::new(),
+            bg_scenery: Tileset::default(),
+            fg_scenery: Tileset::default(),
+            ..Default::default()
+        };
+        let decal = releste_map::Decal {
+            texture: "decals/test/glitch_0".into(),
+            x: 40.0,
+            y: 60.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        };
+        let size = |_id: u32| Some((256u32, 256u32));
+
+        // The static list must not hold an animated decal.
+        let mut statics = Vec::new();
+        push_decals(
+            &mut statics,
+            &room,
+            std::slice::from_ref(&decal),
+            LAYER_FG_DECAL,
+            &session,
+            &size,
+        );
+        assert!(
+            statics.is_empty(),
+            "a multi-frame decal must draw through the animated path"
+        );
+
+        // The supplied frame already includes this decal's own AnimationSpeed. Sample
+        // mid-frame to keep the fixed-point floor away from an exact frame boundary.
+        let draw_at = |frame: Fx| {
+            let mut frames = [frame].into_iter();
+            let mut out = Vec::new();
+            push_animated_decals(
+                &mut out,
+                &room,
+                std::slice::from_ref(&decal),
+                LAYER_FG_DECAL,
+                &session,
+                &mut frames,
+                &size,
+            );
+            out
+        };
+        let f0 = draw_at(Fx::from_ratio(1, 2))[0];
+        let f1 = draw_at(Fx::from_ratio(3, 2))[0];
+        let wrapped = draw_at(Fx::from_ratio(5, 2))[0];
+        // Frames differ in their texture row (y=10 vs y=20 on a 256-px sheet).
+        assert!(
+            (f0.uv_min.1 - 10.0 / 256.0).abs() < 1e-6,
+            "frame 0 must sample the first sprite's row"
+        );
+        assert!(
+            (f1.uv_min.1 - 20.0 / 256.0).abs() < 1e-6,
+            "1.5 lands on frame 1"
+        );
+        assert_eq!(
+            wrapped.uv_min.1, f0.uv_min.1,
+            "2.5 must wrap back to frame 0 (frame %= textures.Count)"
+        );
+    }
+    fn animated_state_session(decals: Vec<releste_map::Decal>) -> Session {
+        use releste_render::atlas::{Sprite, TextureGroup, TextureKind};
+        let names = [
+            r"decals\test\glitch_0",
+            r"decals\test\glitch_1",
+            r"decals\10-farewell\finalflag0",
+            r"decals\10-farewell\finalflag1",
+            r"decals\10-farewell\glitch_a_0",
+            r"decals\10-farewell\glitch_a_1",
+            r"decals\10-farewell\glitch_b_0",
+            r"decals\10-farewell\glitch_b_1",
+            r"decals\10-farewell\glitch_c0",
+            r"decals\10-farewell\glitch_c1",
+        ];
+        let sprites = names
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| Sprite {
+                name: name.into(),
+                x: 5,
+                y: (index * 10) as i16,
+                w: 4,
+                h: 4,
+                origin_x: 0,
+                origin_y: 0,
+                frame_w: 4,
+                frame_h: 4,
+                source: None,
+            })
+            .collect();
+        let mut session = seam_session();
+        session.atlas = SpriteAtlas::new(
+            AtlasDescriptor {
+                name: "Test".into(),
+                version: 0,
+                links: Vec::new(),
+                textures: vec![TextureGroup {
+                    name: "Test0".into(),
+                    kind: TextureKind::Png,
+                    source: "atlas/Test/Test0.png".into(),
+                    width: Some(256),
+                    height: Some(256),
+                    sprites,
+                }],
+            },
+            Path::new("/nonexistent"),
+        );
+        session.doc.rooms[0].fg_decals = decals;
+        session
+    }
+
+    fn animated_state_decal(texture: &str, x: f32) -> releste_map::Decal {
+        releste_map::Decal {
+            texture: texture.into(),
+            x,
+            y: 60.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        }
+    }
+
+    /// (AnimationSpeed bits, previous-frame bits, current-frame bits), in draw order.
+    fn decal_snapshots(session: &Session, room_index: usize) -> Vec<(i32, i32, i32)> {
+        let room_name = &session.doc.rooms[room_index].name;
+        let animations = session.decal_animations.borrow();
+        animations.rooms[room_name]
+            .decals
+            .iter()
+            .map(|decal| {
+                (
+                    decal.animation_speed.bits(),
+                    decal.previous_frame.bits(),
+                    decal.frame.bits(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn animated_decals_keep_independent_animation_speeds() {
+        let session = animated_state_session(vec![
+            animated_state_decal("decals/test/glitch_0", 40.0),
+            animated_state_decal("decals/10-farewell/finalflag0", 80.0),
+        ]);
+        let dt = Fx::from_bits(Fx::DT_ONE_SIXTIETH);
+        for _ in 0..6 {
+            session.sync_decal_anim_interpolation();
+            session.advance_decal_anim_time_in_room(0, dt);
+        }
+
+        // 12 fps advances 13104 Q16.16 bits per tick; finalflag's 6 fps advances 6552.
+        assert_eq!(
+            decal_snapshots(&session, 0),
+            vec![(12 << 16, 65520, 78624), (6 << 16, 32760, 39312)]
+        );
+        let size = |_id: u32| Some((256u32, 256u32));
+        let previous = session.animated_decal_draws_interpolated(&size, 0, 0.0);
+        let current = session.animated_decal_draws_interpolated(&size, 0, 1.0);
+        assert_eq!(previous[0].uv_min.1, 0.0);
+        assert!((current[0].uv_min.1 - 10.0 / 256.0).abs() < 1e-6);
+        assert!((current[1].uv_min.1 - 20.0 / 256.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn farewell_glitches_have_deterministic_independent_initial_phases() {
+        let session = animated_state_session(vec![
+            animated_state_decal("decals/10-farewell/glitch_a_0", 40.0),
+            animated_state_decal("decals/10-farewell/glitch_b_0", 80.0),
+            animated_state_decal("decals/10-farewell/glitch_c0", 120.0),
+        ]);
+        session.reconcile_decal_animations(0);
+        // Fixed test vectors for the identity hash, each in [0, 2) animation frames.
+        // These replace Calc.Random.NextFloat(2), not vanilla's global RNG stream.
+        let expected = vec![103172, 77200, 80258];
+        let initial: Vec<_> = decal_snapshots(&session, 0)
+            .into_iter()
+            .map(|(_, previous, current)| {
+                assert_eq!(previous, current);
+                current
+            })
+            .collect();
+        assert_eq!(initial, expected);
+
+        // Leaving clears the cache; re-entry recreates precisely the same initial phases.
+        session.advance_decal_anim_time_in_room(1, Fx::from_bits(Fx::DT_ONE_SIXTIETH));
+        session.reconcile_decal_animations(0);
+        let reentered: Vec<_> = decal_snapshots(&session, 0)
+            .into_iter()
+            .map(|(_, _, current)| current)
+            .collect();
+        assert_eq!(reentered, expected);
+    }
+
+    #[test]
+    fn animated_decals_advance_per_tick_and_reset_on_room_reentry() {
+        let session =
+            animated_state_session(vec![animated_state_decal("decals/test/glitch_0", 40.0)]);
+        let dt = Fx::from_bits(Fx::DT_ONE_SIXTIETH);
+        for tick in 1..=13i32 {
+            session.sync_decal_anim_interpolation();
+            session.advance_decal_anim_time_in_room(0, dt);
+            let previous = wrap_decal_frame(Fx::from_bits(13104 * (tick - 1)), 2);
+            let current = wrap_decal_frame(Fx::from_bits(13104 * tick), 2);
+            assert_eq!(
+                decal_snapshots(&session, 0),
+                vec![(12 << 16, previous.bits(), current.bits())],
+                "wrong per-decal state at fixed tick {tick}"
+            );
+        }
+
+        session.advance_decal_anim_time_in_room(1, dt);
+        session.reconcile_decal_animations(0);
+        assert_eq!(decal_snapshots(&session, 0), vec![(12 << 16, 0, 0)]);
+        session.sync_decal_anim_interpolation();
+        session.advance_decal_anim_time_in_room(0, dt);
+        assert_eq!(decal_snapshots(&session, 0), vec![(12 << 16, 0, 13104)]);
+    }
+
+    #[test]
+    fn animated_decal_hot_reload_preserves_matching_identities() {
+        let mut session = animated_state_session(vec![
+            animated_state_decal("decals/test/glitch_0", 40.0),
+            animated_state_decal("decals/test/glitch_0", 80.0),
+        ]);
+        let dt = Fx::from_bits(Fx::DT_ONE_SIXTIETH);
+        for _ in 0..6 {
+            session.sync_decal_anim_interpolation();
+            session.advance_decal_anim_time_in_room(0, dt);
+        }
+
+        // Insert a new entry before matching decals and change one scale: identity uses
+        // layer/group/position rather than list position or scale, so both frames survive.
+        session.doc.rooms[0]
+            .fg_decals
+            .insert(0, animated_state_decal("decals/test/glitch_0", 8.0));
+        session.doc.rooms[0].fg_decals[1].scale_x = -1.0;
+        session.reconcile_decal_animations(0);
+        assert_eq!(
+            decal_snapshots(&session, 0),
+            vec![
+                (12 << 16, 0, 0),
+                (12 << 16, 65520, 78624),
+                (12 << 16, 65520, 78624),
+            ]
+        );
+
+        // A genuinely moved decal is a different identity and starts over.
+        session.doc.rooms[0].fg_decals[2].x = 90.0;
+        session.reconcile_decal_animations(0);
+        assert_eq!(decal_snapshots(&session, 0)[2], (12 << 16, 0, 0));
+    }
+
+    #[test]
+    fn transition_rendering_keeps_old_and_new_rooms_independent() {
+        let mut session =
+            animated_state_session(vec![animated_state_decal("decals/test/glitch_0", 40.0)]);
+        session.doc.rooms[1].fg_decals =
+            vec![animated_state_decal("decals/10-farewell/finalflag0", 80.0)];
+        let dt = Fx::from_bits(Fx::DT_ONE_SIXTIETH);
+        for _ in 0..6 {
+            session.sync_decal_anim_interpolation();
+            session.advance_decal_anim_time_in_room(0, dt);
+        }
+        let size = |_id: u32| Some((256u32, 256u32));
+
+        // The service renders both rooms but does not call advance during a transition.
+        assert_eq!(
+            session
+                .animated_decal_draws_interpolated(&size, 1, 0.5)
+                .len(),
+            1
+        );
+        session.sync_decal_anim_interpolation();
+        let old_before = decal_snapshots(&session, 0);
+        assert_eq!(
+            session
+                .animated_decal_draws_interpolated(&size, 0, 0.5)
+                .len(),
+            1
+        );
+        assert_eq!(decal_snapshots(&session, 0), old_before);
+        assert_eq!(decal_snapshots(&session, 1), vec![(6 << 16, 0, 0)]);
+
+        // The first ordinary tick in the new room drops the old room and advances only
+        // the new room's own 6 fps state.
+        session.advance_decal_anim_time_in_room(1, dt);
+        assert_eq!(session.decal_animations.borrow().rooms.len(), 1);
+        assert_eq!(decal_snapshots(&session, 1), vec![(6 << 16, 0, 6552)]);
+        session.reconcile_decal_animations(0);
+        assert_eq!(decal_snapshots(&session, 0), vec![(12 << 16, 0, 0)]);
+    }
+
     /// Vanilla slices the banner decal into 1-px frame rows (`MakeBanner`,
     /// `references/Celeste.exe.cs.d/Celeste/Decal.cs:372-395`): the empty trim rows still count in `list.Count`, each
     /// visible slice stacks directly below the previous one, and the slice's quad is
@@ -3141,6 +4570,7 @@ frame_h = 9
             &[decal],
             LAYER_FG_DECAL,
             &session,
+            *session.banner_time.borrow(),
             &size,
             0,
             true,
@@ -3200,6 +4630,7 @@ frame_h = 9
                 &[decal(x)],
                 LAYER_FG_DECAL,
                 session,
+                *session.banner_time.borrow(),
                 &size,
                 0,
                 true,
@@ -3229,6 +4660,63 @@ frame_h = 9
             "two decals must not sway in lockstep"
         );
         assert_eq!(banner_phase(3, false, 7), banner_phase(3, false, 7));
+    }
+
+    /// Render frames sample between fixed banner ticks instead of holding the
+    /// previous tick and then jumping. The vanilla clock still advances only in
+    /// Banner.Update (references/Celeste.exe.cs.d/Celeste/Decal.cs:41-65).
+    #[test]
+    fn grass_banners_interpolate_and_stay_still_without_a_tick() {
+        let (mut session, mut room, size) = banner_fixture();
+        room.fg_decals.push(releste_map::Decal {
+            texture: "decals/generic/grass_a".into(),
+            x: 40.0,
+            y: 60.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        });
+        session.doc.rooms.clear();
+        session.doc.rooms.push(room);
+        let positions =
+            |draws: &[SpriteDraw]| draws.iter().map(|draw| draw.position).collect::<Vec<_>>();
+
+        session.sync_banner_interpolation();
+        let initial = positions(&session.grass_draws_interpolated(&size, 0, 0.0));
+
+        // One ordinary fixed tick: alpha=0 is the old state and alpha=1 the new.
+        // The banner clock belongs to the entity update, not to the backdrop pass:
+        // vanilla skips decal updates while a transition runs
+        // (`references/Celeste.exe.cs.d/Celeste/Level.cs:1869-1878`).
+        session.sync_banner_interpolation();
+        session.advance_banner_time(Fx::from_bits(Fx::DT_ONE_SIXTIETH));
+        let old = positions(&session.grass_draws_interpolated(&size, 0, 0.0));
+        let new = positions(&session.grass_draws_interpolated(&size, 0, 1.0));
+        let middle = positions(&session.grass_draws_interpolated(&size, 0, 0.5));
+        assert_eq!(old, initial, "alpha=0 must reproduce the previous tick");
+        assert_ne!(
+            new, initial,
+            "the fixed tick must advance the vanilla clock"
+        );
+        assert_ne!(
+            middle, old,
+            "a render between ticks must not hold old grass"
+        );
+        assert_ne!(
+            middle, new,
+            "a render between ticks must not jump to new grass"
+        );
+        assert_eq!(
+            positions(&session.grass_draws_interpolated(&size, 0, 1.0)),
+            new,
+            "alpha=1 must reproduce the current fixed tick"
+        );
+
+        // A paused/frozen tick snapshots the clocks but does not advance them.
+        session.sync_banner_interpolation();
+        let paused_start = positions(&session.grass_draws_interpolated(&size, 0, 0.0));
+        let paused_end = positions(&session.grass_draws_interpolated(&size, 0, 1.0));
+        assert_eq!(paused_start, new);
+        assert_eq!(paused_end, new, "no simulation tick means no grass motion");
     }
 
     /// Builds the grass banner fixture: a session whose atlas holds the real
@@ -3282,6 +4770,7 @@ frame_h = 9
             fg_decals: Vec::new(),
             bg_scenery: Tileset::default(),
             fg_scenery: Tileset::default(),
+            ..Default::default()
         };
         (session, room, |_id: u32| Some((256u32, 256u32)))
     }
@@ -3300,10 +4789,10 @@ frame_h = 9
             "characters\\player\\jumpSlow00",
         ] {
             let right = session
-                .body_draw(&size, anchor, false, [1.0, 1.0], Some(name))
+                .body_draw(&size, anchor, false, [1.0, 1.0], Some(name), false)
                 .unwrap_or_else(|| panic!("{name} missing from the fixture atlas"));
             let left = session
-                .body_draw(&size, anchor, true, [1.0, 1.0], Some(name))
+                .body_draw(&size, anchor, true, [1.0, 1.0], Some(name), false)
                 .expect("the same sprite must resolve when flipped");
 
             // Reflecting the unflipped quad about the anchor gives the flipped quad.

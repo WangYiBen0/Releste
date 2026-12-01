@@ -17,8 +17,11 @@ mod tilesets;
 
 pub use diff::{diff, Patch};
 pub use format::{
-    Backdrop, Decal, MapDocument, MapStyle, Props, RectDef, Room, SyncMode, SyncRule, Tileset,
-    TriggerData, MAP_MAGIC, MAP_VERSION,
+    Backdrop, Decal, FadeSegment, MapDocument, MapStyle, Props, RectDef, Room, SyncMode, SyncRule,
+    Tileset, TriggerData, MAP_MAGIC, MAP_VERSION,
 };
 pub use loader::{load_map, load_map_bytes, save_map, to_bytes, MapError};
-pub use tilesets::{tile_char, MaskEntry, TilesetDef, TilesetsDoc, TilesetsError, TILE_ALPHABET};
+pub use tilesets::{
+    tile_char, AnimatedTileDef, AnimatedTilesDoc, MaskEntry, TilesetDef, TilesetsDoc,
+    TilesetsError, TILE_ALPHABET,
+};

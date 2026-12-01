@@ -22,6 +22,11 @@ use tracing::warn;
 /// cells away from the pointer).
 const CANVAS_CELL_PX: f32 = crate::tiles::TILE_PX as f32;
 
+/// Keyboard panning speed in screen points per second (one tile per frame at
+/// 60 Hz and 100% zoom). Frame-time scaling keeps the speed refresh-rate
+/// independent without introducing simulation fixed-point math into the UI.
+const ARROW_PAN_SPEED: f32 = CANVAS_CELL_PX * 60.0;
+
 /// UI state (not part of the document, so it is not in the undo stack).
 pub struct EditorUi {
     /// Current brush tile value.
@@ -553,6 +558,12 @@ impl EditorUi {
                             fg_decals: Vec::new(),
                             bg_scenery: releste_map::Tileset::default(),
                             fg_scenery: releste_map::Tileset::default(),
+                            // New rooms take the neutral v4 values: no camera offset and down
+                            // transitions allowed (references/Celeste.exe.cs.d/Celeste/Level.cs:437-439,
+                            // references/Celeste.exe.cs.d/Celeste/LevelData.cs:203).
+                            camera_offset_x: 0.0,
+                            camera_offset_y: 0.0,
+                            disable_down_transition: false,
                         };
                         match editor.add_room(room) {
                             Ok(i) => {
@@ -1201,6 +1212,9 @@ impl EditorUi {
         // widget on the popup's padding, so scroll inertia while crossing
         // menus would zoom the canvas. No canvas input while a popup is open.
         let popup_open = ui.ctx().memory(|m| m.any_popup_open());
+        if !popup_open {
+            self.pan += keyboard_pan_delta(ui.ctx());
+        }
         // Zoom at the cursor: keep the world point under the pointer fixed.
         if response.hovered() && !popup_open {
             // Plain scroll zooms (Loenn behavior); this is the primary way
@@ -2447,6 +2461,11 @@ fn draw_palette_patch(
     let pages = tiles.pages();
     let mut painted = false;
     for (index, (col, row)) in coords.iter().enumerate() {
+        // No mask matched: vanilla draws no tile for that cell
+        // (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`).
+        if releste_map::autotiler::is_no_tile((*col, *row)) {
+            continue;
+        }
         let Some(tr) = tiles.rect_for(value, *col, *row) else {
             continue;
         };
@@ -2688,6 +2707,11 @@ fn snapshot_world(
             for tx in 0..w {
                 if let Some(v) = room.tiles.get(tx, ty).filter(|v| *v != 0) {
                     let (c, r) = fg_cols[(ty * w + tx) as usize];
+                    // No mask matched: vanilla leaves that cell empty
+                    // (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`).
+                    if releste_map::autotiler::is_no_tile((c, r)) {
+                        continue;
+                    }
                     fg.push((tx, ty, v, c, r));
                 }
             }
@@ -2699,6 +2723,11 @@ fn snapshot_world(
             for tx in 0..bw {
                 if let Some(v) = room.bg.get(tx, ty).filter(|v| *v != 0) {
                     let (c, r) = bg_cols[(ty * bw + tx) as usize];
+                    // No mask matched: vanilla leaves that cell empty
+                    // (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`).
+                    if releste_map::autotiler::is_no_tile((c, r)) {
+                        continue;
+                    }
                     bg.push((tx, ty, v, c, r));
                 }
             }
@@ -2752,6 +2781,41 @@ fn room_under(rooms: &[RoomView], world: (f32, f32)) -> Option<usize> {
             && world.0 <= r.bounds.0 + r.bounds.2
             && world.1 <= r.bounds.1 + r.bounds.3;
         contains.then_some(r.index)
+    })
+}
+
+/// Returns the world translation for held arrow keys.
+///
+/// The arrows describe viewport movement, which is opposite to the drawn
+/// world's translation. Opposed keys cancel, diagonals have the same speed as
+/// cardinal directions, and text-field focus leaves the viewport untouched.
+fn keyboard_pan_delta(ctx: &egui::Context) -> EguiVec2 {
+    if ctx.wants_keyboard_input() {
+        return EguiVec2::ZERO;
+    }
+    ctx.input(|i| {
+        let x = match (
+            i.key_down(egui::Key::ArrowLeft),
+            i.key_down(egui::Key::ArrowRight),
+        ) {
+            (true, false) => 1.0,
+            (false, true) => -1.0,
+            _ => 0.0,
+        };
+        let y = match (
+            i.key_down(egui::Key::ArrowUp),
+            i.key_down(egui::Key::ArrowDown),
+        ) {
+            (true, false) => 1.0,
+            (false, true) => -1.0,
+            _ => 0.0,
+        };
+        let direction = EguiVec2::new(x, y);
+        if direction == EguiVec2::ZERO {
+            EguiVec2::ZERO
+        } else {
+            direction.normalized() * (ARROW_PAN_SPEED * i.stable_dt)
+        }
     })
 }
 
@@ -2969,6 +3033,90 @@ fn downscale_rgba(w: usize, h: usize, rgba: &[u8], max_side: usize) -> (usize, u
 mod tests {
     use super::*;
 
+    fn arrow_input(keys: &[egui::Key]) -> egui::RawInput {
+        egui::RawInput {
+            events: keys
+                .iter()
+                .map(|key| egui::Event::Key {
+                    key: *key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn pan_with_arrows(keys: &[egui::Key]) -> EguiVec2 {
+        let ctx = egui::Context::default();
+        let mut delta = EguiVec2::ZERO;
+        let _ = ctx.run(arrow_input(keys), |ctx| {
+            delta = keyboard_pan_delta(ctx);
+        });
+        delta
+    }
+
+    #[test]
+    fn arrow_keys_translate_the_view_in_the_expected_direction() {
+        let left = pan_with_arrows(&[egui::Key::ArrowLeft]);
+        let right = pan_with_arrows(&[egui::Key::ArrowRight]);
+        let up = pan_with_arrows(&[egui::Key::ArrowUp]);
+        let down = pan_with_arrows(&[egui::Key::ArrowDown]);
+
+        assert!(left.x > 0.0 && left.y == 0.0);
+        assert!(right.x < 0.0 && right.y == 0.0);
+        assert!(up.y > 0.0 && up.x == 0.0);
+        assert!(down.y < 0.0 && down.x == 0.0);
+        assert!(left.length() > 0.0);
+        assert!((left.length() - right.length()).abs() < f32::EPSILON);
+        assert!((up.length() - down.length()).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn opposed_arrows_cancel_and_diagonals_keep_cardinal_speed() {
+        assert_eq!(
+            pan_with_arrows(&[
+                egui::Key::ArrowLeft,
+                egui::Key::ArrowRight,
+                egui::Key::ArrowUp,
+                egui::Key::ArrowDown,
+            ]),
+            EguiVec2::ZERO
+        );
+        let cardinal = pan_with_arrows(&[egui::Key::ArrowRight]);
+        let diagonal = pan_with_arrows(&[egui::Key::ArrowRight, egui::Key::ArrowDown]);
+        assert!(diagonal.x < 0.0 && diagonal.y < 0.0);
+        assert!((cardinal.length() - diagonal.length()).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn held_arrows_keep_panning_without_new_key_events() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(arrow_input(&[egui::Key::ArrowRight]), |_| {});
+        let mut delta = EguiVec2::ZERO;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            delta = keyboard_pan_delta(ctx);
+        });
+        assert!(delta.x < 0.0);
+    }
+
+    #[test]
+    fn text_field_focus_disables_arrow_panning() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let mut delta = EguiVec2::ZERO;
+        let _ = ctx.run(arrow_input(&[egui::Key::ArrowRight]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.text_edit_singleline(&mut text).request_focus();
+            });
+            assert!(ctx.wants_keyboard_input());
+            delta = keyboard_pan_delta(ctx);
+        });
+        assert_eq!(delta, EguiVec2::ZERO);
+    }
+
     #[test]
     fn a_line_between_two_points_is_continuous_in_x() {
         let cells = tile_line((0, 0), (5, 1));
@@ -3002,11 +3150,12 @@ mod tests {
         };
         defs.tilesets.insert("1".into(), def);
 
-        // A 4x4 blob probed with empty surroundings: with no masks at all,
-        // border cells fall back to the center list, while every interior
-        // cell sees the outside two tiles away and picks the surface
-        // (padding) art. Real defs give the border real surface masks, so
-        // the palette patch reads as the painted blob.
+        // A 4x4 blob probed with empty surroundings: with no masks at all the
+        // border cells match no mask, and vanilla draws **no** tile for them
+        // (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`),
+        // while every interior cell sees the outside two tiles away and picks
+        // the surface (padding) art. Real defs give the border real surface
+        // masks, so the palette patch reads as the painted blob.
         let mut patch = Tileset::new("preview", PATCH_TILES, PATCH_TILES);
         for y in 0..PATCH_TILES {
             for x in 0..PATCH_TILES {
@@ -3023,7 +3172,12 @@ mod tests {
             let tx = (index % PATCH_TILES as usize) as u32;
             let ty = (index / PATCH_TILES as usize) as u32;
             let border = tx == 0 || ty == 0 || tx == PATCH_TILES - 1 || ty == PATCH_TILES - 1;
-            let expected = if border { (1, 0) } else { (0, 0) };
+            let expected = if border {
+                // No mask matched -> no tile at all.
+                releste_map::autotiler::NO_TILE
+            } else {
+                (0, 0)
+            };
             assert_eq!(*coord, expected, "cell ({tx},{ty}) picked the wrong art");
         }
 
@@ -3040,6 +3194,12 @@ mod tests {
         let at = |tx: u32, ty: u32| coords[(ty * 9 + tx) as usize];
         assert_eq!(at(4, 4), (1, 0), "deep interior uses the center art");
         assert_eq!(at(1, 4), (0, 0), "one tile in still uses the surface art");
+        // The border still matches no mask -> no tile (vanilla returns null).
+        assert_eq!(
+            at(0, 4),
+            releste_map::autotiler::NO_TILE,
+            "an unmatched border cell has no tile at all"
+        );
     }
 
     #[test]
@@ -3188,6 +3348,7 @@ mod tests {
         def.masks.push(MaskEntry {
             mask: [1; 9],
             tiles: Vec::new(),
+            sprites: Vec::new(),
         });
         defs.tilesets.insert("1".into(), def);
 

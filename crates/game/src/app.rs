@@ -23,7 +23,7 @@ use winit::window::{Window, WindowId};
 
 use crate::paths::Paths;
 use crate::player::Input;
-use crate::service::{boot_plugins, watch_maps, GameService};
+use crate::service::{boot_audio, boot_plugins, watch_maps, GameService};
 use crate::session::Session;
 
 /// At most 8 catch-up ticks in a row, after which the backlog is dropped (avoiding spiral of death).
@@ -209,6 +209,7 @@ impl GameApp {
         };
 
         let mut service = GameService::new(session, host, self.watcher.take(), Some(&gpu));
+        service.audio = boot_audio(&self.paths);
         service.skin = self.skin.clone();
         service.debug_open = self.debug_overlay_at_boot;
         service.smooth_motion = self.settings.smooth_motion;
@@ -250,7 +251,8 @@ impl GameApp {
         // `SetDefaultKeyboardControls`, references/Celeste.exe.cs.d/Celeste/Settings.cs:182-231;
         // `TranslateKeys` references/Celeste.exe.cs.d/Celeste/Settings.cs:288's physical-key semantics = winit `PhysicalKey`).
         // Enter = vanilla Pause (references/Celeste.exe.cs.d/Celeste/Settings.cs:222); ESC = the vanilla menu key (`Input.ESC`,
-        // references/Celeste.exe.cs.d/Celeste/Input.cs:173), which the engine reuses as the pause toggle. Dash/grab etc. are added after Phase 4.1.
+        // references/Celeste.exe.cs.d/Celeste/Input.cs:173), which the engine reuses as the pause toggle.
+        // This branch handles only pause/menu; movement, jump, dash and grab are applied below.
         if !self.console.is_open() && (code == KeyCode::Escape || code == KeyCode::Enter) {
             if down {
                 self.toggle_pause();

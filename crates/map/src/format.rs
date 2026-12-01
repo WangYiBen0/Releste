@@ -20,6 +20,22 @@
 //!   (vanilla `InstantIn` / `InstantOut`, `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:77-84`, from
 //!   `instantIn=` / `instantOut=`, `references/Celeste.exe.cs.d/Celeste/MapData.cs:620-630`).
 //!
+//! Appended in v4 relative to v3 (at the end of [`Room`] and [`TriggerData`]):
+//! - [`Room::camera_offset_x`] / [`Room::camera_offset_y`] -- vanilla `cameraOffsetX` / `cameraOffsetY`
+//!   (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:162-168`), in units of
+//!   `CameraOffsetXInterval = 48f` / `CameraOffsetYInterval = 32f` px
+//!   (`references/Celeste.exe.cs.d/Celeste/Level.cs:103-111`, applied at
+//!   `references/Celeste.exe.cs.d/Celeste/Level.cs:437-439`);
+//! - [`Room::disable_down_transition`] -- vanilla `disableDownTransition`: the room may not be left
+//!   downwards (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:203`, enforced at
+//!   `references/Celeste.exe.cs.d/Celeste/Level.cs:2800-2806`);
+//! - [`Backdrop::fade_in`] / [`Backdrop::fade_x`] / [`Backdrop::fade_y`] -- backdrop fading
+//!   (`references/Celeste.exe.cs.d/Celeste/Backdrop.cs:9-44`, `references/Celeste.exe.cs.d/Celeste/Parallax.cs:15-59`,
+//!   `references/Celeste.exe.cs.d/Celeste/MapData.cs:665-740`);
+//! - [`TriggerData::nodes`] -- trigger `<node>` children
+//!   (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:372-386`), the `CameraTargetTrigger` anchor
+//!   (`references/Celeste.exe.cs.d/Celeste/CameraTargetTrigger.cs:34`).
+//!
 //! At the same time `properties` / `Props.fields` moves from `HashMap` to `BTreeMap`:
 //! `HashMap` iterates in `RandomState` order, so two serializations of the same map
 //! differ byte for byte and content hashing is therefore unusable (ROADMAP E.8 / E.9 #3),
@@ -40,7 +56,10 @@ pub const MAP_MAGIC: &[u8; 8] = b"RELMAP\x00\x00";
 ///
 /// v3: room filtering (`only` / `exclude`) and transition visibility for backdrops
 /// (`instantIn` / `instantOut`).
-pub const MAP_VERSION: u32 = 3;
+///
+/// v4: room camera offset (`cameraOffsetX` / `cameraOffsetY`), `disableDownTransition`,
+/// trigger nodes and backdrop fade-in / FadeX / FadeY data.
+pub const MAP_VERSION: u32 = 4;
 
 /// Complete structure of a `.map` file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -64,10 +83,10 @@ pub struct MapStyle {
     /// (default at `references/Celeste.exe.cs.d/Celeste/MapData.cs:35`, override at `references/Celeste.exe.cs.d/Celeste/MapData.cs:157-160`).
     #[serde(default)]
     pub background_color: [u8; 3],
-    /// Backgrounds drawn **after** the world (vanilla `<Backgrounds>`).
+    /// Backgrounds drawn **before** the world (vanilla `<Backgrounds>`).
     #[serde(default)]
     pub backgrounds: Vec<Backdrop>,
-    /// Foregrounds drawn **before** the world (vanilla `<Foregrounds>`).
+    /// Foregrounds drawn **after** the world (vanilla `<Foregrounds>`).
     #[serde(default)]
     pub foregrounds: Vec<Backdrop>,
 }
@@ -139,6 +158,45 @@ pub struct Backdrop {
     /// `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:79`, `references/Celeste.exe.cs.d/Celeste/MapData.cs:625-630`).
     #[serde(default)]
     pub instant_out: bool,
+    /// Fade the image in/out over time instead of toggling instantly (appended in v4; vanilla
+    /// `Parallax.DoFadeIn`, `references/Celeste.exe.cs.d/Celeste/Parallax.cs:15`,
+    /// from `fadeIn=`, `references/Celeste.exe.cs.d/Celeste/MapData.cs:376`).
+    #[serde(default)]
+    pub fade_in: bool,
+    /// Horizontal fade bands (appended in v4; vanilla `Backdrop.FadeX`,
+    /// `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:69`, from `fadex=`,
+    /// `references/Celeste.exe.cs.d/Celeste/MapData.cs:665-702`).
+    #[serde(default)]
+    pub fade_x: Vec<FadeSegment>,
+    /// Vertical fade bands (appended in v4; `Backdrop.FadeY`,
+    /// `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:71`, from `fadey=`,
+    /// `references/Celeste.exe.cs.d/Celeste/MapData.cs:703-740`).
+    #[serde(default)]
+    pub fade_y: Vec<FadeSegment>,
+}
+
+/// One fade band of a backdrop (`Backdrop.Fader.Segment`,
+/// `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:11-20`).
+///
+/// `Value(position)` multiplies `ClampedMap(position, pos_from, pos_to, from, to)` over every
+/// segment (`references/Celeste.exe.cs.d/Celeste/Backdrop.cs:36-44`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct FadeSegment {
+    /// Segment start on the fade axis, in px from the viewport centre.
+    pub pos_from: f32,
+    /// Segment end on the fade axis.
+    pub pos_to: f32,
+    /// Fade value at `pos_from`.
+    pub from: f32,
+    /// Fade value at `pos_to`.
+    pub to: f32,
+}
+
+/// serde default helper: `true`.
+///
+/// Public so the frozen v3 backdrop copy in `crate::legacy` can reuse the same default.
+pub(crate) fn default_true_for_serde() -> bool {
+    default_true()
 }
 
 /// serde default helper: `true`.
@@ -173,6 +231,12 @@ impl Backdrop {
             exclude_from: Vec::new(),
             instant_in: true,
             instant_out: false,
+            // Vanilla defaults: `DoFadeIn = false` (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:15`),
+            // no fade bands (`references/Celeste.exe.cs.d/Celeste/Backdrop.cs:69-71`),
+            // so the alpha multiplier is 1.
+            fade_in: false,
+            fade_x: Vec::new(),
+            fade_y: Vec::new(),
         }
     }
 
@@ -224,12 +288,47 @@ pub struct Room {
     /// `fgtiles` decoration layer (same as above, `references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:288-293`).
     #[serde(default)]
     pub fg_scenery: Tileset,
+    /// Vanilla `cameraOffsetX` (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:162-168`), in units of
+    /// `CameraOffsetXInterval = 48f` px (`references/Celeste.exe.cs.d/Celeste/Level.cs:103-111`).
+    ///
+    /// Vanilla multiplies the pair by `(48, 32)` once at load
+    /// (`references/Celeste.exe.cs.d/Celeste/Level.cs:437-439` `CameraOffset = new Vector2(48f, 32f) * levelData.CameraOffset`)
+    /// and adds it to the unclamped camera target
+    /// (`references/Celeste.exe.cs.d/Celeste/Player.cs:805-816`); use [`Room::camera_offset_px`].
+    #[serde(default)]
+    pub camera_offset_x: f32,
+    /// Vanilla `cameraOffsetY`, in units of `CameraOffsetYInterval = 32f` px
+    /// (`references/Celeste.exe.cs.d/Celeste/Level.cs:103-111`).
+    #[serde(default)]
+    pub camera_offset_y: f32,
+    /// Vanilla `disableDownTransition` (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:203`): the room may not be
+    /// left downwards. Vanilla only blocks the exit when the flag is set and the player is *not* falling onto
+    /// solid ground (`references/Celeste.exe.cs.d/Celeste/Level.cs:2800-2806`).
+    #[serde(default)]
+    pub disable_down_transition: bool,
 }
 
 impl Room {
     /// World coordinate of the room's top-left corner.
     pub fn origin(&self) -> Vec2 {
         Vec2::from_f32s(self.bounds.x, self.bounds.y)
+    }
+
+    /// Camera offset in px: `(48, 32) * (camera_offset_x, camera_offset_y)`.
+    ///
+    /// `references/Celeste.exe.cs.d/Celeste/Level.cs:437-439` `CameraOffset = new Vector2(48f, 32f) * levelData.CameraOffset`.
+    pub fn camera_offset_px(&self) -> Vec2 {
+        Vec2::from_f32s(self.camera_offset_x * 48.0, self.camera_offset_y * 32.0)
+    }
+
+    /// Whether vanilla treats this room as a *dummy* room: `Dummy = Spawns.Count <= 0`
+    /// (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:318` `Dummy = Spawns.Count <= 0;`).
+    ///
+    /// Releste lowers vanilla `Spawns` to `player` entities (see `vanilla_start` in `crates/game/src/session.rs`),
+    /// so a room is dummy exactly when it holds no `player` entity. Vanilla refuses to transition into a dummy
+    /// room (`references/Celeste.exe.cs.d/Celeste/MapData.cs:92-99` `return !transitionTarget.Dummy;`).
+    pub fn is_dummy(&self) -> bool {
+        !self.entities.iter().any(|e| e.kind == "player")
     }
 }
 
@@ -326,6 +425,13 @@ pub struct TriggerData {
     pub height: f32,
     #[serde(default)]
     pub properties: BTreeMap<String, String>,
+    /// `<node x= y=>` children (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:372-386`), room-local px.
+    ///
+    /// Appended in v4. `CameraTargetTrigger` uses the first node as its anchor
+    /// (`references/Celeste.exe.cs.d/Celeste/CameraTargetTrigger.cs:34`
+    /// `Target = data.Nodes[0] + offset - new Vector2(320f, 180f) * 0.5f`).
+    #[serde(default)]
+    pub nodes: Vec<(f32, f32)>,
 }
 
 /// Sync rule.

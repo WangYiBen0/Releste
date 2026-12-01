@@ -50,7 +50,7 @@ pub struct Sprite {
     pub y: i16,
     pub w: i16,
     pub h: i16,
-    /// Draw origin (already positive, i.e. MTexture's offset).
+    /// Draw origin after the pipeline's `-DrawOffset` normalization; may be negative.
     pub origin_x: i16,
     pub origin_y: i16,
     pub frame_w: i16,
@@ -257,6 +257,36 @@ impl SpriteAtlas {
             .unwrap_or(name)
     }
 
+    /// Returns the consecutive animation frames for `prefix`, matching vanilla
+    /// `Atlas.GetAtlasSubtextures`: probing starts at zero and stops at the first
+    /// missing frame (`references/Celeste.exe.cs.d/Monocle/Atlas.cs:324-342`).
+    ///
+    /// [`frame_name_at`] supplies the per-frame lookup: an exact `prefix` is frame
+    /// zero when present, otherwise numeric suffixes are tried with zero padding
+    /// (`references/Celeste.exe.cs.d/Monocle/Atlas.cs:350-366`). Arbitrary prefix
+    /// matches are not frames. Names and separators are normalised for atlas lookup.
+    pub fn sprites_with_prefix<'a>(
+        &'a self,
+        prefix: &str,
+    ) -> impl Iterator<Item = (&'a TextureGroup, &'a Sprite)> + 'a {
+        let key = prefix.to_lowercase().replace('/', "\\");
+        let mut frames = Vec::new();
+        for index in 0.. {
+            let Some(name) = frame_name_at(|name| self.index.contains_key(name), &key, index)
+            else {
+                break;
+            };
+            let Some(&(ti, si)) = self.index.get(&name) else {
+                break;
+            };
+            frames.push((ti, si));
+        }
+        frames.into_iter().map(move |(ti, si)| {
+            let tex = &self.descriptor.textures[ti];
+            (tex, &tex.sprites[si])
+        })
+    }
+
     /// All sprite names.
     pub fn sprite_names(&self) -> impl Iterator<Item = &str> {
         self.descriptor
@@ -322,6 +352,37 @@ pub fn frame_name_at(exists: impl Fn(&str) -> bool, prefix: &str, index: usize) 
 mod tests {
     use super::*;
 
+    fn atlas_with_sprites(names: &[&str]) -> SpriteAtlas {
+        let descriptor = AtlasDescriptor {
+            name: "Test".to_string(),
+            version: 0,
+            links: Vec::new(),
+            textures: vec![TextureGroup {
+                name: "Test".to_string(),
+                kind: TextureKind::Png,
+                source: "test.png".to_string(),
+                width: None,
+                height: None,
+                sprites: names
+                    .iter()
+                    .map(|name| Sprite {
+                        name: (*name).to_string(),
+                        x: 0,
+                        y: 0,
+                        w: 1,
+                        h: 1,
+                        origin_x: 0,
+                        origin_y: 0,
+                        frame_w: 1,
+                        frame_h: 1,
+                        source: None,
+                    })
+                    .collect(),
+            }],
+        };
+        SpriteAtlas::new(descriptor, Path::new(""))
+    }
+
     const SAMPLE: &str = r#"
 name = "Checkpoints"
 version = 5
@@ -362,6 +423,26 @@ source = "atlas/Checkpoints/Checkpoints/10_a-00.data"
         assert!(atlas.sprite("10_a-00").is_some());
         assert!(atlas.sprite("10_A-00").is_some());
         assert!(atlas.sprite("nope").is_none());
+    }
+
+    #[test]
+    fn sprites_with_prefix_stops_at_gaps_and_ignores_arbitrary_matches() {
+        let atlas = atlas_with_sprites(&["walk03", "walk01", "walker", "walk00", "walk02later"]);
+        let frames = atlas
+            .sprites_with_prefix("walk")
+            .map(|(_, sprite)| sprite.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(frames, vec!["walk00", "walk01"]);
+    }
+
+    #[test]
+    fn sprites_with_prefix_prefers_exact_frame_zero() {
+        let atlas = atlas_with_sprites(&["duck01", "duck00", "duck"]);
+        let frames = atlas
+            .sprites_with_prefix("DUCK")
+            .map(|(_, sprite)| sprite.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(frames, vec!["duck", "duck01"]);
     }
 
     #[test]

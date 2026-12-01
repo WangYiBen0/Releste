@@ -1,4 +1,4 @@
-//! Player simulation: an 8x8 AABB against the tile grid, solved with separated axes.
+//! Player simulation: an 8x11 AABB against the tile grid, solved with separated axes.
 //!
 //! All state is [`Fx`] (AGENTS.md 15.7), and the time step is always
 //! [`FIXED_DT`](releste_math::FIXED_DT).
@@ -28,9 +28,8 @@
 //! - **Not yet implemented states** (vanilla `StateMachine.SetCallbacks`
 //!   references/Celeste.exe.cs.d/Celeste/Player.cs:1146-1160): 3 Swim, 4 Boost, 5 RedDash, 6 HitSquash, 7 Launch, 8 Pickup,
 //!   9 DreamDash, 10 SummitLaunch, 11 Dummy, and the 12-15 intro coroutines; these
-//!   `state` values currently all fall back to Normal. ROADMAP Phase 4.1. The hair
-//!   color USED/FLASH/TWO_DASHES states are already prepared in `sprites::hair_color`
-//!   and activate as dash lands.
+//!   `state` values currently all fall back to Normal. ROADMAP Phase 4.1. Hair
+//!   color USED/FLASH/TWO_DASHES selection is implemented in `update_hair`.
 
 use releste_map::Room;
 use releste_math::{Fx, Vec2};
@@ -145,9 +144,9 @@ const DASH_END_SPEED: Fx = Fx::from_ratio(8, 3);
 const DASH_TICKS: u16 = 9;
 /// Dash cooldown 0.2s = 12 ticks (`DashBegin`: `dashCooldownTimer = 0.2f`, references/Celeste.exe.cs.d/Celeste/Player.cs:4290).
 const DASH_COOLDOWN_TICKS: u16 = 12;
-/// Cooldown after a ground refill during which dashing is blocked: 0.1s = 6 ticks
-/// (references/Celeste.exe.cs.d/Celeste/Player.cs:4294; vanilla only writes it and never reads it, ported anyway to keep the
-/// field complete).
+/// Cooldown after a ground refill during which dashing is blocked: 0.1s = 6 ticks.
+/// DashBegin writes it at references/Celeste.exe.cs.d/Celeste/Player.cs:4294 and
+/// Update reads/decays it at Player.cs:1594-1608; it is distinct from the 0.2s CanDash cooldown.
 const DASH_REFILL_COOLDOWN_TICKS: u16 = 6;
 /// Dash attack window 0.3s = 18 ticks (`dashAttackTimer = 0.3f`, references/Celeste.exe.cs.d/Celeste/Player.cs:4303).
 const DASH_ATTACK_TICKS: u16 = 18;
@@ -167,9 +166,10 @@ const SPEED_EPS: Fx = Fx::from_ratio(1, 100);
 /// Wall jump horizontal speed 130 px/s (13/6 px/tick, `WallJump`: `Speed.X = 130f*dir`,
 /// references/Celeste.exe.cs.d/Celeste/Player.cs:2585).
 const WALLJUMP_X: Fx = Fx::from_ratio(13, 6);
-/// Wall jump probe distance 5px: `CollideCheck<Solid>(Position + UnitX*dir*5)`
-/// (`WallJumpCheck`, the `num = 5` normal branch at references/Celeste.exe.cs.d/Celeste/Player.cs:2528-2553).
-const WALLJUMP_PROBE: Fx = Fx::from_int(5);
+/// `WallJumpCheck` probes 3px normally, extended to 5px only for a straight-up
+/// dash attack (references/Celeste.exe.cs.d/Celeste/Player.cs:2530-2547).
+const WALLJUMP_PROBE: Fx = Fx::from_int(3);
+const UP_DASH_WALLJUMP_PROBE: Fx = Fx::from_int(5);
 /// Duration of the forced moveX after a wall jump: 0.16s = 10 ticks (references/Celeste.exe.cs.d/Celeste/Player.cs:2581
 /// `forceMoveXTimer = 0.16f`; the anti-re-grab window while a direction is held).
 const FORCE_MOVE_X_TICKS: u16 = 10;
@@ -249,6 +249,10 @@ const CLIMB_NO_MOVE_TICKS: u16 = 6;
 /// Push window toward the wall after a climb jump: 0.2s = 12 ticks (`ClimbJump`:
 /// `wallBoostTimer = 0.2f`, references/Celeste.exe.cs.d/Celeste/Player.cs:2659-2662).
 const WALL_BOOST_TICKS: u16 = 12;
+/// Horizontal collision retention: 0.06s at 60Hz. The vanilla float timer is positive
+/// for four update heads: 0.06 - 4/60 < 0 (`wallSpeedRetentionTimer = 0.06f`,
+/// references/Celeste.exe.cs.d/Celeste/Player.cs:3220; decremented at Player.cs:1680).
+const WALL_SPEED_RETENTION_TICKS: u16 = 4;
 const HAIR_LERP_PER_TICK: f32 = 0.1;
 
 /// Jump input buffer: 0.08s = 5 ticks (including the press frame).
@@ -264,9 +268,9 @@ const JUMP_BUFFER_FRAMES: u32 = 5;
 /// 0.1 every grounded frame, decayed every frame once airborne, and a jump is allowed
 /// while > 0).
 ///
-/// The engine decrements at the end of the tick (physics has already used the previous
-/// tick's grounded state), and 6 counts give exactly 5 airborne ticks in which a jump
-/// can fire, equivalent frame for frame to vanilla.
+/// The engine maintains this in the shared tick head before state physics, matching
+/// Player.Update's ordering (references/Celeste.exe.cs.d/Celeste/Player.cs:1576-1626).
+/// Six counts give five airborne ticks in which a jump can fire.
 const COYOTE_FRAMES: u32 = 6;
 
 /// Button state for one frame (fed in by the window host).
@@ -352,7 +356,8 @@ pub struct Player {
     /// Remaining ticks of forced varJump clamping (vanilla `AutoJump` +
     /// `AutoJumpTimer`, references/Celeste.exe.cs.d/Celeste/Player.cs:2339-2343: auto-jump on an up transition, clamping for
     /// 0.2s regardless of input).
-    auto_jump: u32,
+    auto_jump: bool,
+    auto_jump_timer: u32,
     /// Current dash count (vanilla `Player.Dashes`, constructed as MaxDashes around
     /// references/Celeste.exe.cs.d/Celeste/Player.cs:609).
     pub dashes: u8,
@@ -375,6 +380,7 @@ pub struct Player {
     /// Live segment count (vanilla `PlayerSprite.HairCount`: 4 normally, 5 with two
     /// dashes -- references/Celeste.exe.cs.d/Celeste/PlayerSprite.cs:115 and references/Celeste.exe.cs.d/Celeste/Player.cs:1735).
     hair_count: usize,
+    hair_node_count: usize,
     /// Seconds since spawn (vanilla `Scene.TimeActive`), read by the two-dash hair
     /// config (references/Celeste.exe.cs.d/Celeste/Player.cs:1716-1718).
     hair_time: Fx,
@@ -398,6 +404,10 @@ pub struct Player {
     /// Dash direction (vanilla `DashDir`, an eight-way unit vector with components
     /// +/-1/0/+/-0.707).
     dash_dir: Vec2,
+    /// Latest eight-way aim vector. `Player.Update` writes
+    /// `lastAim = Input.GetAimVector(Facing)` (references/Celeste.exe.cs.d/Celeste/Player.cs:1666).
+    /// Crate visibility lets the service regression inspect it during freeze frames.
+    pub(crate) last_aim: Vec2,
     /// Dash coroutine phase: 0 = entry tick (`yield return null`, speed not yet set),
     /// 1..=9 = the 0.15s wait, ending on tick 10 (`DashCoroutine` references/Celeste.exe.cs.d/Celeste/Player.cs:4480-4580).
     dash_phase: u16,
@@ -432,6 +442,10 @@ pub struct Player {
     /// Freeze request at dash start (`Celeste.Freeze(0.05f)`, references/Celeste.exe.cs.d/Celeste/Player.cs:4289; consumed by the
     /// service).
     pub freeze_ticks: u8,
+    /// Alternating body-flash flag driven by `Scene.OnInterval(0.05f)`
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:1551-1554); while `IsTired && flash` the body sprite is tinted
+    /// red (references/Celeste.exe.cs.d/Celeste/Player.cs:1374-1383).
+    flash: bool,
     /// Scene clock in seconds, advanced once per tick (vanilla `Scene.TimeActive`,
     /// references/Celeste.exe.cs.d/Monocle/Scene.cs:67 `TimeActive += Engine.DeltaTime`). Drives the
     /// `Scene.OnInterval` gates on the periodic dust emitters.
@@ -472,6 +486,10 @@ pub struct Player {
     /// Climb jump boost (`wallBoostDir`/`wallBoostTimer`, references/Celeste.exe.cs.d/Celeste/Player.cs:868-1569).
     wall_boost_dir: i32,
     wall_boost_ticks: u16,
+    /// Speed saved by `OnCollideH` and its 0.06s restore window
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:3217-3227).
+    wall_speed_retained: Fx,
+    wall_speed_retention_ticks: u16,
     /// Solid still beside the player at `ClimbHop()` time (vanilla `climbHopSolid`,
     /// references/Celeste.exe.cs.d/Celeste/Player.cs:4130-4135). While set, the horizontal push is deferred to `hopWaitX` /
     /// `hopWaitXSpeed` instead of being applied immediately.
@@ -511,7 +529,8 @@ impl Player {
             jump_buffer: 0,
             coyote: 0,
             var_jump: 0,
-            auto_jump: 0,
+            auto_jump: false,
+            auto_jump_timer: 0,
             dashes: 1,
             max_dashes: 1,
             last_dashes: 1,
@@ -519,6 +538,7 @@ impl Player {
             hair_color_current: crate::sprites::hair_color::NORMAL,
             hair_nodes: [Vec2::ZERO; crate::sprites::HAIR_MAX],
             hair_count: crate::sprites::HAIR_COUNT,
+            hair_node_count: crate::sprites::HAIR_COUNT,
             hair_time: Fx::zero(),
             hair_wave: Fx::zero(),
             hair_started: false,
@@ -526,6 +546,7 @@ impl Player {
             simulate_motion: true,
             state: 0,
             dash_dir: Vec2::ZERO,
+            last_aim: Vec2::ZERO,
             dash_phase: 0,
             before_dash_speed: Vec2::ZERO,
             dash_cooldown: 0,
@@ -539,6 +560,7 @@ impl Player {
             prev_dash: false,
             dash_buffer: 0,
             freeze_ticks: 0,
+            flash: false,
             scene_time: Fx::zero(),
             dust: Vec::new(),
             shake_request: None,
@@ -556,6 +578,8 @@ impl Player {
             wall_slide_ticks: WALLSLIDE_TICKS,
             wall_boost_dir: 0,
             wall_boost_ticks: 0,
+            wall_speed_retained: Fx::zero(),
+            wall_speed_retention_ticks: 0,
             climb_hop_solid: false,
             hop_wait_x: 0,
             hop_wait_x_speed: Fx::zero(),
@@ -640,7 +664,7 @@ impl Player {
     ) {
         // Never played an animation -> the start animation (the sprite element's
         // `start`, validated at references/Celeste.exe.cs.d/Monocle/SpriteData.cs:42-45).
-        if self.anim_id.is_empty() {
+        if self.anim_id.is_empty() && self.last_anim_id.is_empty() {
             if let Some(def) = table.sprites.get("player") {
                 let start = def.start.clone();
                 self.play(table, &start);
@@ -798,11 +822,13 @@ impl Player {
         } else {
             crate::sprites::HAIR_COUNT
         };
-        // Growing the tail duplicates the previous last node (`Nodes.Add(Nodes[i - 1])`,
-        // references/Celeste.exe.cs.d/Celeste/PlayerHair.cs:72).
-        for i in self.hair_count..count {
+        // Append only while the backing list must actually grow. Reducing HairCount does
+        // not remove nodes, so regaining a second dash reuses the retained tail position
+        // (references/Celeste.exe.cs.d/Celeste/PlayerHair.cs:67-72).
+        for i in self.hair_node_count..count {
             self.hair_nodes[i] = self.hair_nodes[i - 1];
         }
+        self.hair_node_count = self.hair_node_count.max(count);
         self.hair_count = count;
 
         if !self.hair_started {
@@ -810,7 +836,9 @@ impl Player {
             // the side and below, so the tail swings in instead of stacking on the head.
             self.hair_started = true;
             let start = anchor + Vec2::new(-facing * Fx::from_int(200), Fx::from_int(200));
-            self.hair_nodes = [start; crate::sprites::HAIR_MAX];
+            for node in &mut self.hair_nodes[..self.hair_node_count] {
+                *node = start;
+            }
         }
 
         // `Nodes[0] = RenderPosition + (0, -9 * Scale.Y) + HairOffset * (Facing, 1)`
@@ -866,7 +894,9 @@ impl Player {
         self.jump_buffer = self.jump_buffer.saturating_sub(1);
         self.dash_buffer = self.dash_buffer.saturating_sub(1);
 
-        // `if (Binding.Pressed(GamepadIndex, Threshold)) bufferCounter = BufferTime;`
+        // references/Celeste.exe.cs.d/Monocle/VirtualButton.cs:112-120:
+        // `if (Binding.Pressed(...)) { bufferCounter = BufferTime; flag = true; }`
+        // `else if (Binding.Check(...)) { flag = true; }`.
         let jump_pressed = input.jump && !self.prev_jump;
         self.prev_jump = input.jump;
         if jump_pressed {
@@ -877,12 +907,40 @@ impl Player {
         if dash_pressed {
             self.dash_buffer = JUMP_BUFFER_FRAMES as u16; // VirtualButton.BufferTime, likewise 0.08s (references/Celeste.exe.cs.d/Celeste/Input.cs:153)
         }
+        // references/Celeste.exe.cs.d/Monocle/VirtualButton.cs:121-126:
+        // `if (!flag) { Repeating = false; repeatCounter = 0f; bufferCounter = 0f; }`.
+        // A released button therefore cannot leave a buffered press behind.
+        if !input.jump {
+            self.jump_buffer = 0;
+        }
+        if !input.dash {
+            self.dash_buffer = 0;
+        }
+    }
+
+    /// Sample input while the scene is frozen, without advancing player timers or physics.
+    /// Vanilla samples `MInput.Update()` before its freeze branch
+    /// (references/Celeste.exe.cs.d/Monocle/Engine.cs:229 versus Engine.cs:266-274), and
+    /// the dash coroutine reads `lastAim` only after `yield return null`
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:4482,4488). This is the port's
+    /// explicit bridge between those engine-level and entity-level updates.
+    pub(crate) fn sample_frozen_input(&mut self, input: &Input) {
+        self.sample_input_edges(input);
+        // `lastAim = Input.GetAimVector(Facing)`
+        // (references/Celeste.exe.cs.d/Celeste/Player.cs:1666).
+        self.last_aim = self.aim_dir(input);
     }
 
     /// The shared timers and refill at the head of vanilla `Player.Update`
     /// (references/Celeste.exe.cs.d/Celeste/Player.cs:1576-1670), plus the `forceMoveX` / `climbHopSolid` / `hopWaitX` timers
     /// (references/Celeste.exe.cs.d/Celeste/Player.cs:1632-1669).
     fn update_head(&mut self, input: &Input, rooms: &[Room]) {
+        // Player.Update recomputes onGround before dash refill, coyote and the state
+        // machine (references/Celeste.exe.cs.d/Celeste/Player.cs:1504-1525). Upward
+        // speed always clears it; otherwise use the one-pixel ground probe. MoveV's
+        // collision callback remains responsible for setting it on a later landing.
+        self.on_ground =
+            self.vel.y >= Fx::zero() && self.hits(rooms, self.pos.x, self.pos.y + Fx::one());
         // dashAttackTimer -= dt (references/Celeste.exe.cs.d/Celeste/Player.cs:1576-1579).
         self.dash_attack = self.dash_attack.saturating_sub(1);
         // Ground refill (references/Celeste.exe.cs.d/Celeste/Player.cs:1604-1612): the state 3 (swim) branch does not apply;
@@ -898,14 +956,26 @@ impl Player {
         if self.dash_refill_cooldown == 0 && self.on_ground && self.dashes < self.max_dashes {
             self.dashes = self.max_dashes;
         }
-        // jumpGraceTimer (references/Celeste.exe.cs.d/Celeste/Player.cs:1579-1589) -- already handled by the coyote counter at the
-        // end of physics (semantically equivalent; see the COYOTE_FRAMES docs).
+        // jumpGraceTimer (references/Celeste.exe.cs.d/Celeste/Player.cs:1581-1589): the shared head of
+        // `Player.Update` refreshes it to 0.1s every tick the player stands on the ground AND decays it
+        // once per airborne tick -- **before** the state dispatch, so it also runs during Dash and Climb
+        // (audit P15: an earlier repair put the decay in the Normal movement tail only, which let a dash
+        // off a ledge keep the full grace and SuperJump past vanilla's 0.1s window). `onGround` was
+        // recomputed above, exactly like vanilla reading the field at the head of `Update`.
+        if self.on_ground {
+            self.coyote = COYOTE_FRAMES;
+        } else if self.coyote > 0 {
+            self.coyote -= 1;
+        }
         // varJumpTimer / AutoJumpTimer decay (references/Celeste.exe.cs.d/Celeste/Player.cs:1613-1626).
         if self.var_jump > 0 {
             self.var_jump -= 1;
         }
-        if self.auto_jump > 0 {
-            self.auto_jump -= 1;
+        if self.auto_jump_timer > 0 {
+            self.auto_jump_timer -= 1;
+            if self.auto_jump_timer == 0 {
+                self.auto_jump = false;
+            }
         }
         // dashCooldownTimer / dashRefillCooldownTimer (references/Celeste.exe.cs.d/Celeste/Player.cs:1592-1597).
         self.dash_cooldown = self.dash_cooldown.saturating_sub(1);
@@ -920,6 +990,12 @@ impl Player {
                 self.wall_boost_ticks = 0;
             }
         }
+        // `Scene.OnInterval(0.05f) { flash = !flash; }`
+        // (references/Celeste.exe.cs.d/Celeste/Player.cs:1551-1554): the low-stamina body flash alternates
+        // every 3 ticks (0.05s), before the state-specific updates.
+        if self.on_interval(Fx::from_ratio(1, 20)) {
+            self.flash = !self.flash;
+        }
         // Wall slide timer (references/Celeste.exe.cs.d/Celeste/Player.cs:1557-1561): the direction is cleared at the end of each
         // tick and the timer decays; NormalUpdate re-arms it while its condition holds.
         if self.wall_slide_dir != 0 {
@@ -928,7 +1004,7 @@ impl Player {
         }
         // Refill stamina on landing + reset the wall slide (references/Celeste.exe.cs.d/Celeste/Player.cs:1567-1572).
         if self.on_ground && self.state != 1 {
-            self.auto_jump = 0;
+            self.auto_jump = false;
             self.stamina = CLIMB_MAX_STAMINA;
             self.wall_slide_ticks = WALLSLIDE_TICKS;
         }
@@ -943,9 +1019,36 @@ impl Player {
             input.axis_x()
         };
         self.move_x = move_x;
-        // A deferred `ClimbHop` push resolves as soon as the solid beside the player is
-        // gone (references/Celeste.exe.cs.d/Celeste/Player.cs:1664-1669): `hopWaitX` is dropped when the player already moves the
-        // other way or starts falling, otherwise `Speed.X` is set to the saved speed.
+        // Facing follows input, **except in Climb** (references/Celeste.exe.cs.d/Celeste/Player.cs:1657-1666: `if (moveX != 0 &&
+        // InControl && StateMachine.State != 1 && ... != 8 && ... != 5 && ... != 6)`).
+        // States 5/6/8 (red dash, swim, star fly) do not exist in this port; state 1 is
+        // the one that matters: while climbing, holding a direction away from the wall
+        // must NOT flip `Facing`, or the following `ClimbUpdate` jump branch reads the
+        // wrong side and turns the intended `WallJump` into a `ClimbJump`.
+        if move_x != Fx::zero() && self.state != 1 {
+            self.facing = move_x.signum();
+        }
+        // `lastAim = Input.GetAimVector(Facing)`
+        // (references/Celeste.exe.cs.d/Celeste/Player.cs:1666), after the facing update.
+        self.last_aim = self.aim_dir(input);
+        // references/Celeste.exe.cs.d/Celeste/Player.cs:1667-1681, in vanilla order:
+        // opposite signed speed clears the timer; leaving the wall restores Speed.X;
+        // otherwise `wallSpeedRetentionTimer -= Engine.DeltaTime`.
+        if self.wall_speed_retention_ticks > 0 {
+            let retained_sign = self.wall_speed_retained.signum();
+            if self.vel.x.signum() == -retained_sign {
+                self.wall_speed_retention_ticks = 0;
+            } else if !self.hits(rooms, self.pos.x + Fx::from_int(retained_sign), self.pos.y) {
+                self.vel.x = self.wall_speed_retained;
+                self.wall_speed_retention_ticks = 0;
+            } else {
+                self.wall_speed_retention_ticks -= 1;
+            }
+        }
+        // A deferred `ClimbHop` push resolves after wall-speed retention
+        // (references/Celeste.exe.cs.d/Celeste/Player.cs:1683-1701): `hopWaitX` is dropped
+        // when the player already moves the other way or starts falling, otherwise
+        // `Speed.X` is set to the saved speed.
         if self.hop_wait_x != 0 {
             let wants_out = self.vel.x != Fx::zero() && self.vel.x.signum() == -self.hop_wait_x;
             if wants_out || self.vel.y > Fx::zero() {
@@ -959,15 +1062,6 @@ impl Player {
                 self.hop_wait_x = 0;
             }
         }
-        // Facing follows input, **except in Climb** (references/Celeste.exe.cs.d/Celeste/Player.cs:1657-1666: `if (moveX != 0 &&
-        // InControl && StateMachine.State != 1 && ... != 8 && ... != 5 && ... != 6)`).
-        // States 5/6/8 (red dash, swim, star fly) do not exist in this port; state 1 is
-        // the one that matters: while climbing, holding a direction away from the wall
-        // must NOT flip `Facing`, or the following `ClimbUpdate` jump branch reads the
-        // wrong side and turns the intended `WallJump` into a `ClimbJump`.
-        if move_x != Fx::zero() && self.state != 1 {
-            self.facing = move_x.signum();
-        }
     }
 
     /// Hair color: the non-gradient part of vanilla `Player.UpdateHair`
@@ -975,11 +1069,9 @@ impl Player {
     /// instant of refill (previous tick's count differs, or the white flash is still
     /// running), otherwise `Dashes == 2 ? TWO_DASHES : NORMAL`.
     ///
-    /// `used` ease-in (`Lerp(Hair.Color, Used, 6*dt)`, references/Celeste.exe.cs.d/Celeste/Player.cs:2007-2011) and
-    /// `hairFlashTimer = 0.12s` (references/Celeste.exe.cs.d/Celeste/Player.cs:2020) need per-frame color state; when dash lands,
-    /// this function is upgraded to a version that carries the current color. For now
-    /// it returns a discrete state, and the Prologue (one full dash in inventory) is
-    /// always NORMAL -- consistent with vanilla.
+    /// `update_hair` owns the per-frame USED ease-in (`Lerp(Hair.Color, Used, 6*dt)`,
+    /// references/Celeste.exe.cs.d/Celeste/Player.cs:2007-2011) and the 0.12s flash timer
+    /// (Player.cs:2020). This getter returns that current interpolated color.
     pub fn hair_color(&self) -> [f32; 4] {
         // The current per-frame lerp value (`UpdateHair` writes it into `Hair.Color`,
         // read directly by rendering).
@@ -992,22 +1084,61 @@ impl Player {
         [self.sprite_scale[0].to_f32(), self.sprite_scale[1].to_f32()]
     }
 
+    /// Route every runtime state change through vanilla's End -> Begin hooks.
+    /// `StateMachine.State` returns on a same-state assignment, stores the new state,
+    /// then calls `ends[PreviousState]()` and `begins[state]()` in that order
+    /// (references/Celeste.exe.cs.d/Monocle/StateMachine.cs:35-62).
+    fn set_state(&mut self, state: u8) {
+        if self.state == state {
+            return;
+        }
+        let previous = self.state;
+        self.state = state;
+        if previous == 0 {
+            // NormalEnd: `wallBoostTimer = 0f; wallSpeedRetentionTimer = 0f;
+            // hopWaitX = 0;` (references/Celeste.exe.cs.d/Celeste/Player.cs:3543-3547).
+            self.wall_boost_ticks = 0;
+            self.wall_speed_retention_ticks = 0;
+            self.hop_wait_x = 0;
+        }
+        if previous == 1 {
+            // ClimbEnd: `wallSpeedRetentionTimer = 0f`
+            // (references/Celeste.exe.cs.d/Celeste/Player.cs:3918-3926).
+            self.wall_speed_retention_ticks = 0;
+        }
+        if state == 0 {
+            // NormalBegin: `maxFall = 160f`
+            // (references/Celeste.exe.cs.d/Celeste/Player.cs:3538-3541).
+            self.max_fall = MAX_FALL;
+        }
+        if state == 2 {
+            // DashBegin: `wallSlideTimer = 1.2f`
+            // (references/Celeste.exe.cs.d/Celeste/Player.cs:4293-4297) = 72 ticks.
+            self.wall_slide_ticks = WALLSLIDE_TICKS;
+        }
+    }
+
     /// Adjustment before an up transition (vanilla `BeforeUpTransition`,
     /// references/Celeste.exe.cs.d/Celeste/Player.cs:2339-2347): zero horizontal, auto-jump upward (-105 + 0.2s
     /// of forced varJump clamping), landing in the room above.
     pub fn before_up_transition(&mut self) {
         self.vel.x = Fx::zero();
+        self.set_state(0);
         self.vel.y = JUMP_SPEED;
+        self.var_jump_speed = JUMP_SPEED;
         self.var_jump = VAR_JUMP_TICKS;
-        self.auto_jump = VAR_JUMP_TICKS;
+        self.auto_jump = true;
+        self.auto_jump_timer = 0;
+        self.dash_cooldown = DASH_COOLDOWN_TICKS;
     }
 
     /// Adjustment before a down transition (vanilla `BeforeDownTransition`,
     /// references/Celeste.exe.cs.d/Celeste/Player.cs:2321-2332): cut any upward speed, clear varJump.
     pub fn before_down_transition(&mut self) {
+        self.set_state(0);
         self.vel.y = self.vel.y.max(Fx::zero());
         self.var_jump = 0;
-        self.auto_jump = 0;
+        self.auto_jump = false;
     }
 
     /// On-room-transition refresh (vanilla `Player.OnTransition`,
@@ -1054,6 +1185,11 @@ impl Player {
     /// Vanilla `CanUnDuck` (references/Celeste.exe.cs.d/Celeste/Player.cs:1030-1044): standing up must be collision-free for the
     /// **normal** hitbox -- the getter swaps `Collider = normalHitbox` around the check,
     /// which is exactly what stops Madeline from standing under a 1-tile gap.
+    fn super_wall_jump_angle_check(&self) -> bool {
+        // references/Celeste.exe.cs.d/Celeste/Player.cs:1092-1101.
+        self.dash_dir.x.abs() <= Fx::from_ratio(1, 5) && self.dash_dir.y <= -Fx::from_ratio(3, 4)
+    }
+
     fn can_unduck(&self, rooms: &[Room]) -> bool {
         !self.ducking || !self.hits_normal(rooms, self.pos.x, self.pos.y)
     }
@@ -1112,8 +1248,8 @@ impl Player {
     /// references/Celeste.exe.cs.d/Celeste/Player.cs:3889-3913): zero horizontal speed, vertical speed x0.2, snap
     /// 2px to the wall.
     fn enter_climb(&mut self, rooms: &[Room]) {
-        self.state = 1;
-        self.auto_jump = 0;
+        self.set_state(1);
+        self.auto_jump = false;
         self.vel.x = Fx::zero();
         self.vel.y *= Fx::from_ratio(1, 5); // Speed.Y *= 0.2f (references/Celeste.exe.cs.d/Celeste/Player.cs:3895)
         self.wall_slide_ticks = WALLSLIDE_TICKS;
@@ -1146,6 +1282,14 @@ impl Player {
         self.check_stamina() < CLIMB_TIRED_THRESHOLD
     }
 
+    /// Whether the body sprite must render red this frame: vanilla tints
+    /// `Sprite.Color = Color.Red` while `IsTired && flash`
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:1374-1383; the `StateMachine.State != 19` guard excludes StarFly, a state
+    /// this engine does not implement, so it is always true here).
+    pub fn tired_flashing(&self) -> bool {
+        self.is_tired() && self.flash
+    }
+
     /// Whether a jump against a wall becomes a `ClimbJump` instead of a wall jump.
     ///
     /// Vanilla gates `ClimbJump()` on six conditions before calling it from the jump
@@ -1156,9 +1300,9 @@ impl Player {
     /// carried entity and no `ClimbBlocker` (see the module docs), so three of the six
     /// reduce to constants; the facing/stamina/grab half is what still varies.
     ///
-    /// This is the branch that makes a **corner boost** possible: grab the wall, press
-    /// jump while pointing into it, and the climb jump zeroes the horizontal speed and
-    /// grants the 0.2 s `wallBoostTimer` (`climb_jump`).
+    /// `ClimbJump` calls `Jump`, so horizontal input still adds `40 * moveX`
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:2453-2454,2655). With no horizontal
+    /// input it also grants the 0.2s `wallBoostTimer` used by a corner boost.
     fn climb_jump_check(&self, input: &Input, dir: i32) -> bool {
         dir == self.facing && input.grab && self.stamina > Fx::zero()
     }
@@ -1170,7 +1314,7 @@ impl Player {
         if !self.on_ground {
             self.stamina -= CLIMBJUMP_DRAIN;
         }
-        self.jump(Fx::zero(), false); // Jump(particles: false, playSfx: false)
+        self.jump(self.move_x, false); // Jump(particles: false, playSfx: false)
         if self.move_x == Fx::zero() {
             self.wall_boost_dir = -self.facing;
             self.wall_boost_ticks = WALL_BOOST_TICKS;
@@ -1227,10 +1371,11 @@ impl Player {
         self.jump_buffer = 0;
         self.coyote = 0;
         self.var_jump = VAR_JUMP_TICKS;
-        self.auto_jump = 0;
+        self.auto_jump = false;
         self.dash_attack = 0;
-        // `references/Celeste.exe.cs.d/Celeste/Player.cs:2452` `wallBoostTimer = 0f`. ClimbJump calls this
-        // helper first and then deliberately arms its own fresh boost window.
+        self.wall_slide_ticks = WALLSLIDE_TICKS; // references/Celeste.exe.cs.d/Celeste/Player.cs:2451
+                                                 // `references/Celeste.exe.cs.d/Celeste/Player.cs:2452` `wallBoostTimer = 0f`. ClimbJump calls this
+                                                 // helper first and then deliberately arms its own fresh boost window.
         self.wall_boost_ticks = 0;
         self.vel.x += move_x * JUMP_H_BOOST;
         self.vel.y = JUMP_SPEED;
@@ -1248,26 +1393,65 @@ impl Player {
         }
     }
 
-    /// The normal branch of vanilla `WallJumpCheck(dir)` (references/Celeste.exe.cs.d/Celeste/Player.cs:2528-2553)
-    /// (no spike/star-fly corrections, `num = 5`): probe 5px toward the wall for a
-    /// solid. `ClimbBoundsCheck` / `ClimbBlocker.EdgeCheck` (the references/Celeste.exe.cs.d/Celeste/Player.cs:2528 preamble) are
-    /// always false/true in this engine, which has no climb-boundary entities (deviation
-    /// declared: see the module docs).
+    /// Vanilla `WallJumpCheck(dir)` (references/Celeste.exe.cs.d/Celeste/Player.cs:2528-2553):
+    /// probe 3px, extended to 5px only while attacking with a straight-up dash.
+    /// Room-bound ClimbBoundsCheck logic is ported in `climb_update`; only
+    /// `ClimbBlocker.EdgeCheck` remains unavailable because that entity is not ported.
     fn wall_jump_check(&self, rooms: &[Room], dir: i32) -> bool {
-        let dx = Fx::from_int(dir) * WALLJUMP_PROBE;
+        let up_dash =
+            self.dash_attack > 0 && self.dash_dir.x == Fx::zero() && self.dash_dir.y == -Fx::one();
+        let probe = if up_dash && !self.spikes_cancel_extended_wall_probe(rooms, dir) {
+            UP_DASH_WALLJUMP_PROBE
+        } else {
+            WALLJUMP_PROBE
+        };
+        let dx = Fx::from_int(dir) * probe;
         self.hits(rooms, self.pos.x + dx, self.pos.y)
+    }
+
+    /// The upward-dash 5px extension is canceled by a same-side spike collision
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:2531-2547). Spike hitboxes are
+    /// 3px thick and use their full entity height
+    /// (references/Celeste.exe.cs.d/Celeste/Spikes.cs:39-63).
+    fn spikes_cancel_extended_wall_probe(&self, rooms: &[Room], dir: i32) -> bool {
+        let wanted = if dir < 0 { "spikesRight" } else { "spikesLeft" };
+        let (w, h, y_off) = self.box_dims();
+        let px = self.pos.x + Fx::from_int(dir * 5);
+        let py = self.pos.y + Fx::from_int(y_off);
+        let right = px + Fx::from_int(w);
+        let bottom = py + Fx::from_int(h);
+        rooms
+            .iter()
+            .flat_map(|room| {
+                let origin = room.origin();
+                room.entities.iter().filter_map(move |entity| {
+                    if entity.kind != wanted {
+                        return None;
+                    }
+                    let size = entity.height.or(entity.width).unwrap_or(8);
+                    let x_offset = if wanted == "spikesLeft" { -3 } else { 0 };
+                    let x = origin.x + Fx::from_f32(entity.x + x_offset as f32);
+                    let y = origin.y + Fx::from_f32(entity.y);
+                    Some((x, y, x + Fx::from_int(3), y + Fx::from_int(size)))
+                })
+            })
+            .any(|(left, top, spike_right, spike_bottom)| {
+                px < spike_right && right > left && py < spike_bottom && bottom > top
+            })
     }
 
     /// Vanilla `WallJump(dir)` (references/Celeste.exe.cs.d/Celeste/Player.cs:2555-2609): horizontal 130*dir,
     /// vertical -105, varJump filled, `forceMoveX = dir` for 0.16s (references/Celeste.exe.cs.d/Celeste/Player.cs:2581-2587),
     /// consumes the jump buffer, zeroes coyote.
     fn wall_jump(&mut self, rooms: &[Room], dir: i32) {
+        self.ducking = false; // references/Celeste.exe.cs.d/Celeste/Player.cs:2557
         self.jump_buffer = 0;
         self.coyote = 0;
         self.var_jump = VAR_JUMP_TICKS;
-        self.auto_jump = 0;
+        self.auto_jump = false;
         self.dash_attack = 0;
-        // `references/Celeste.exe.cs.d/Celeste/Player.cs:2565` `wallBoostTimer = 0f`.
+        self.wall_slide_ticks = WALLSLIDE_TICKS; // references/Celeste.exe.cs.d/Celeste/Player.cs:2564
+                                                 // `references/Celeste.exe.cs.d/Celeste/Player.cs:2565` `wallBoostTimer = 0f`.
         self.wall_boost_ticks = 0;
         if self.move_x != Fx::zero() {
             // references/Celeste.exe.cs.d/Celeste/Player.cs:2577-2587: force moveX while a direction is held, preventing an
@@ -1306,18 +1490,16 @@ impl Player {
     fn start_dash(&mut self, input: &Input, rooms: &[Room]) {
         self.dashes = self.dashes.saturating_sub(1);
         self.dash_buffer = 0; // Input.Dash.ConsumeBuffer() (references/Celeste.exe.cs.d/Celeste/Player.cs:4223)
-        self.state = 2;
+        self.set_state(2);
         self.dash_phase = 0;
         self.dash_cooldown = DASH_COOLDOWN_TICKS;
         self.dash_refill_cooldown = DASH_REFILL_COOLDOWN_TICKS;
         self.dash_attack = DASH_ATTACK_TICKS;
-        // Leaving Normal runs `NormalEnd` (`references/Celeste.exe.cs.d/Celeste/Player.cs:3543-3546`,
-        // `wallBoostTimer = 0f`), so a dash cannot preserve a stale boost.
-        self.wall_boost_ticks = 0;
         // DashBegin (references/Celeste.exe.cs.d/Celeste/Player.cs:4286): the flag drives the air-dash landing correction.
         self.dash_started_on_ground = self.on_ground;
         self.before_dash_speed = self.vel;
         self.vel = Vec2::ZERO;
+        self.last_aim = self.aim_dir(input);
         self.dash_dir = Vec2::ZERO;
         // references/Celeste.exe.cs.d/Celeste/Player.cs:4315-4322: an airborne ducked dash stands up; a grounded down-push dash
         // crouches.
@@ -1382,36 +1564,37 @@ impl Player {
         // ---- DashUpdate (references/Celeste.exe.cs.d/Celeste/Player.cs:4347-4476) ----
         // The jump branch during a dash (references/Celeste.exe.cs.d/Celeste/Player.cs:4376-4425). A horizontal dash
         // (|DashDir.Y| < 0.1) while grounded -> SuperJump (references/Celeste.exe.cs.d/Celeste/Player.cs:2489); a vertical dash
-        // (|DashDir.X| <= 0.2) -> SuperWallJump (references/Celeste.exe.cs.d/Celeste/Player.cs:2614); otherwise -> WallJump
-        // (ClimbJump needs a grab, not implemented, skipped -- deviation declared).
-        if self.dash_dir != Vec2::ZERO && self.jump_buffer > 0 {
+        // (|DashDir.X| <= 0.2) -> SuperWallJump (references/Celeste.exe.cs.d/Celeste/Player.cs:2614); otherwise -> WallJump,
+        // replaced by ClimbJump when its facing/grab/stamina checks pass (Player.cs:4422-4448).
+        if self.jump_buffer > 0 && self.can_unduck(rooms) {
             let horizontal_dash = self.dash_dir.y.abs() < Fx::from_ratio(1, 10);
-            let vertical_dash = self.dash_dir.x.abs() <= Fx::from_ratio(1, 5);
-            if horizontal_dash && self.on_ground {
-                // references/Celeste.exe.cs.d/Celeste/Player.cs:4391-4403 -> `SuperJump` (references/Celeste.exe.cs.d/Celeste/Player.cs:2489-2527).
+            if horizontal_dash && self.coyote > 0 {
+                // references/Celeste.exe.cs.d/Celeste/Player.cs:4391-4403: jump grace, not
+                // the previous tick's ground contact, gates SuperJump.
                 self.super_jump(rooms);
-            } else if vertical_dash {
+            } else if self.super_wall_jump_angle_check() {
+                // references/Celeste.exe.cs.d/Celeste/Player.cs:4406-4420.
                 if self.wall_jump_check(rooms, 1) {
                     self.super_wall_jump(-1);
                 } else if self.wall_jump_check(rooms, -1) {
                     self.super_wall_jump(1);
                 }
             } else if self.wall_jump_check(rooms, 1) {
-                // references/Celeste.exe.cs.d/Celeste/Player.cs:4417-4421: grabbing the wall the jump points away from turns the
-                // wall jump into a `ClimbJump` -- this is the corner-boost branch.
+                // references/Celeste.exe.cs.d/Celeste/Player.cs:4422-4448: grabbing the wall
+                // the jump points away from turns the wall jump into a ClimbJump.
                 if self.climb_jump_check(input, 1) {
                     self.climb_jump();
                 } else {
                     self.wall_jump(rooms, -1);
                 }
-                self.state = 0;
+                self.set_state(0);
             } else if self.wall_jump_check(rooms, -1) {
                 if self.climb_jump_check(input, -1) {
                     self.climb_jump();
                 } else {
                     self.wall_jump(rooms, 1);
                 }
-                self.state = 0;
+                self.set_state(0);
             }
         }
 
@@ -1419,7 +1602,7 @@ impl Player {
         if self.state == 2 {
             if self.dash_phase == 0 {
                 // Coroutine first segment (references/Celeste.exe.cs.d/Celeste/Player.cs:4505-4555).
-                let aim = self.aim_dir(input);
+                let aim = self.last_aim;
                 let mut speed = aim * DASH_SPEED;
                 // Horizontal overspeed retention (references/Celeste.exe.cs.d/Celeste/Player.cs:4519-4523): keep the original value
                 // when the horizontal speed before the dash was faster and in the same
@@ -1438,17 +1621,29 @@ impl Player {
                 if aim.x != Fx::zero() {
                     self.facing = aim.x.signum(); // references/Celeste.exe.cs.d/Celeste/Player.cs:4528-4531
                 }
-                // The grounded down-diagonal dash converts to a duck slide on the same
-                // tick, but through the collision handler: `Speed = aim * 240` is applied
-                // here, `MoveV` then hits the floor and `OnCollideV`
-                // (references/Celeste.exe.cs.d/Celeste/Player.cs:3326-3331) performs the conversion. It is implemented once, in
-                // `slide_y`, so the airborne landing path gets it too.
+                if self.on_ground
+                    && aim.x != Fx::zero()
+                    && aim.y > Fx::zero()
+                    && speed.y > Fx::zero()
+                {
+                    // Ground conversion precedes outer movement
+                    // (references/Celeste.exe.cs.d/Celeste/Player.cs:4515-4522).
+                    self.dash_dir = Vec2::new(Fx::from_int(aim.x.signum()), Fx::zero());
+                    self.vel.y = Fx::zero();
+                    self.vel.x *= Fx::from_ratio(6, 5);
+                    self.ducking = true;
+                }
+                // The grounded down-diagonal case converts immediately in the block above
+                // (references/Celeste.exe.cs.d/Celeste/Player.cs:4515-4522). `slide_y` also
+                // handles the separate airborne landing conversion through OnCollideV
+                // (references/Celeste.exe.cs.d/Celeste/Player.cs:3326-3331).
                 self.dash_phase = 1;
             } else {
                 self.dash_phase += 1;
                 if self.dash_phase > DASH_TICKS {
                     // Last segment (references/Celeste.exe.cs.d/Celeste/Player.cs:4566-4579).
-                    self.auto_jump = 0; // AutoJumpTimer = 0f (references/Celeste.exe.cs.d/Celeste/Player.cs:4569)
+                    self.auto_jump = true;
+                    self.auto_jump_timer = 0; // references/Celeste.exe.cs.d/Celeste/Player.cs:4569-4570
                     if self.dash_dir.y <= Fx::zero() {
                         self.vel = self.dash_dir * DASH_END_SPEED;
                         if self.vel.y < Fx::zero() {
@@ -1456,18 +1651,15 @@ impl Player {
                             self.vel.y *= Fx::from_ratio(3, 4);
                         }
                     }
-                    self.state = 0;
+                    self.set_state(0);
                 }
             }
         }
 
-        // ---- MoveH / MoveV (references/Celeste.exe.cs.d/Celeste/Player.cs:1798-1805) ----
+        // ---- MoveH / MoveV (references/Celeste.exe.cs.d/Celeste/Player.cs:1795-1805) ----
+        self.automatic_unduck(rooms);
         self.slide_x(rooms);
-        self.on_ground = false;
         self.slide_y(rooms);
-        if !self.on_ground {
-            self.on_ground = self.hits(rooms, self.pos.x, self.pos.y + Fx::one());
-        }
     }
 
     /// Vanilla `SuperJump()` (references/Celeste.exe.cs.d/Celeste/Player.cs:2487-2526, no super-slide/super-glide
@@ -1476,9 +1668,10 @@ impl Player {
         self.jump_buffer = 0;
         self.coyote = 0;
         self.var_jump = VAR_JUMP_TICKS;
-        self.auto_jump = 0;
+        self.auto_jump = false;
         self.dash_attack = 0;
-        // `references/Celeste.exe.cs.d/Celeste/Player.cs:2496` `wallBoostTimer = 0f`.
+        self.wall_slide_ticks = WALLSLIDE_TICKS; // references/Celeste.exe.cs.d/Celeste/Player.cs:2495
+                                                 // `references/Celeste.exe.cs.d/Celeste/Player.cs:2496` `wallBoostTimer = 0f`.
         self.wall_boost_ticks = 0;
         self.vel.x = SUPER_JUMP_X * Fx::from_int(self.facing);
         self.vel.y = JUMP_SPEED;
@@ -1497,7 +1690,7 @@ impl Player {
         // springs back to 1 in `UpdateSprite` (references/Celeste.exe.cs.d/Celeste/Player.cs:2051-2052).
         self.sprite_scale = [Fx::from_ratio(3, 5), Fx::from_ratio(7, 5)];
         self.on_ground = false;
-        self.state = 0;
+        self.set_state(0);
         // `Dust.Burst(BottomCenter, -PiOver2, 4, ...)` (references/Celeste.exe.cs.d/Celeste/Player.cs:2517-2525) -- unlike `Jump`
         // this one is unconditional.
         let anchor = self.anchor();
@@ -1509,12 +1702,14 @@ impl Player {
     /// vertical -160 (references/Celeste.exe.cs.d/Celeste/Player.cs:2626-2629, with varJumpSpeed synced), varJumpTimer = 0.25s
     /// (references/Celeste.exe.cs.d/Celeste/Player.cs:2619), **AutoJump = false** (references/Celeste.exe.cs.d/Celeste/Player.cs:2620), no forceMoveX.
     fn super_wall_jump(&mut self, dir: i32) {
+        self.ducking = false; // references/Celeste.exe.cs.d/Celeste/Player.cs:2616
         self.jump_buffer = 0;
         self.coyote = 0;
         self.var_jump = 15; // varJumpTimer = 0.25f (references/Celeste.exe.cs.d/Celeste/Player.cs:2619)
-        self.auto_jump = 0; // AutoJump = false (references/Celeste.exe.cs.d/Celeste/Player.cs:2620)
+        self.auto_jump = false; // AutoJump = false (references/Celeste.exe.cs.d/Celeste/Player.cs:2620)
         self.dash_attack = 0;
-        // `references/Celeste.exe.cs.d/Celeste/Player.cs:2625` `wallBoostTimer = 0f`.
+        self.wall_slide_ticks = WALLSLIDE_TICKS; // references/Celeste.exe.cs.d/Celeste/Player.cs:2624
+                                                 // `references/Celeste.exe.cs.d/Celeste/Player.cs:2625` `wallBoostTimer = 0f`.
         self.wall_boost_ticks = 0;
         self.vel.x = SUPER_WALLJUMP_X * Fx::from_int(dir);
         self.vel.y = SUPER_WALLJUMP_Y;
@@ -1522,7 +1717,7 @@ impl Player {
         // `Sprite.Scale = (0.6, 1.4)` (references/Celeste.exe.cs.d/Celeste/Player.cs:2633) -- the super wall-jump vertical stretch.
         self.sprite_scale = [Fx::from_ratio(3, 5), Fx::from_ratio(7, 5)];
         self.on_ground = false;
-        self.state = 0;
+        self.set_state(0);
         // Same dir-conditional burst as `WallJump` (references/Celeste.exe.cs.d/Celeste/Player.cs:2635-2640).
         let center = self.center();
         if dir == -1 {
@@ -1553,12 +1748,9 @@ impl Player {
     /// all move on their activation tick instead of one tick later.
     fn climb_update(&mut self, input: &Input, rooms: &[Room]) {
         self.climb_update_logic(input, rooms);
+        self.automatic_unduck(rooms);
         self.slide_x(rooms);
-        self.on_ground = false;
         self.slide_y(rooms);
-        if !self.on_ground {
-            self.on_ground = self.hits(rooms, self.pos.x, self.pos.y + Fx::one());
-        }
     }
 
     /// The state-specific part of `ClimbUpdate`; early returns still pass through the
@@ -1577,7 +1769,7 @@ impl Player {
             } else {
                 self.climb_jump();
             }
-            self.state = 0;
+            self.set_state(0);
             return;
         }
         // Dash (references/Celeste.exe.cs.d/Celeste/Player.cs:3955-3958).
@@ -1587,7 +1779,7 @@ impl Player {
         }
         // Grab released (references/Celeste.exe.cs.d/Celeste/Player.cs:3960-3965).
         if !input.grab {
-            self.state = 0;
+            self.set_state(0);
             return;
         }
         // Past the top of the wall (references/Celeste.exe.cs.d/Celeste/Player.cs:3967-3980): while rising -> ClimbHop; otherwise
@@ -1596,7 +1788,7 @@ impl Player {
             if self.vel.y < Fx::zero() {
                 self.climb_hop(rooms); // references/Celeste.exe.cs.d/Celeste/Player.cs:3975-3979 (wallBoosting is always false)
             }
-            self.state = 0;
+            self.set_state(0);
             return;
         }
         // WallBooster is always null (there are no Core dream-wall entities) -> go
@@ -1618,7 +1810,7 @@ impl Player {
                         flag = true;
                     } else if self.slip_check(rooms, Fx::zero()) {
                         self.climb_hop(rooms); // references/Celeste.exe.cs.d/Celeste/Player.cs:3981-3985: hop off the top of the wall
-                        self.state = 0;
+                        self.set_state(0);
                         return;
                     }
                 } else if input.axis_y() == Fx::one() {
@@ -1663,7 +1855,7 @@ impl Player {
             }
         }
         if self.stamina <= Fx::zero() {
-            self.state = 0; // references/Celeste.exe.cs.d/Celeste/Player.cs:4051-4055
+            self.set_state(0); // references/Celeste.exe.cs.d/Celeste/Player.cs:4051-4055
         }
     }
 
@@ -1790,7 +1982,12 @@ impl Player {
     /// rendering falls back to static frames).
     pub fn anim_frame_texture(&self, table: &crate::sprites::AnimationTable) -> Option<String> {
         let def = table.sprites.get("player")?;
-        let anim = def.anims.get(&self.anim_id.to_ascii_lowercase())?;
+        let id = if self.anim_id.is_empty() {
+            &self.last_anim_id
+        } else {
+            &self.anim_id
+        };
+        let anim = def.anims.get(&id.to_ascii_lowercase())?;
         anim.frames.get(self.anim_frame).cloned()
     }
 
@@ -1805,7 +2002,12 @@ impl Player {
         let Some(def) = table.sprites.get("player") else {
             return crate::sprites::HairFrame::default();
         };
-        let Some(anim) = def.anims.get(&self.anim_id.to_ascii_lowercase()) else {
+        let id = if self.anim_id.is_empty() {
+            &self.last_anim_id
+        } else {
+            &self.anim_id
+        };
+        let Some(anim) = def.anims.get(&id.to_ascii_lowercase()) else {
             return crate::sprites::HairFrame::default();
         };
         anim.hair_at(self.anim_frame)
@@ -1871,12 +2073,14 @@ impl Player {
                 self.play(table, "wallslide");
             } else if !self.hits(
                 rooms,
-                self.pos.x + Fx::from_int(self.facing * 6),
-                self.pos.y,
+                self.pos.x + Fx::from_int(self.facing),
+                self.pos.y + Fx::from_int(6),
             ) {
                 self.play(table, "dangling"); // references/Celeste.exe.cs.d/Celeste/Player.cs:2120-2122: probe at (Facing, 6)
             } else if self.move_x == Fx::from_int(-self.facing) {
-                self.play(table, "climbLookBackStart");
+                if self.anim_id != "climbLookBack" {
+                    self.play(table, "climbLookBackStart");
+                }
             } else {
                 self.play(table, "wallslide");
             }
@@ -1924,11 +2128,18 @@ impl Player {
                         if self.last_anim_id != "lookUp" {
                             self.play(table, "lookUp");
                         }
-                    } else if !self.anim_id.is_empty() && !self.anim_id.contains("idle") {
+                    } else if !self.anim_id.contains("idle") {
                         // references/Celeste.exe.cs.d/Celeste/Player.cs:2172 `Sprite.CurrentAnimationID.Contains("idle")`
                         // -- the full condition is: `CurrentAnimationID != null &&
                         // (!Contains("idle") || (== "idle_carry" && Holding == null))`
                         // (references/Celeste.exe.cs.d/Celeste/Player.cs:2172-2174).
+                        //
+                        // V6: vanilla's `CurrentAnimationID` is `""` after a non-looping animation
+                        // finishes (`Sprite.cs:158-172` assigns the empty string, not null), and
+                        // `"".Contains("idle")` is false, so the completed pose returns to idle on the
+                        // next tick -- while `anim_frame_texture` keeps showing the terminal frame only
+                        // until this branch plays again (V4). `anim_id` empty therefore joins the
+                        // restart; only a currently-playing `*idle*` animation is skipped.
                         self.play(table, "idle");
                     }
                 } else if self.move_x != Fx::zero() && self.vel.x.signum() == -self.move_x.signum()
@@ -1951,6 +2162,8 @@ impl Player {
                         self.play(table, "runFast");
                     }
                 }
+            } else if self.wall_slide_dir != 0 {
+                self.play(table, "wallslide"); // references/Celeste.exe.cs.d/Celeste/Player.cs:2208-2211
             } else if self.vel.y < Fx::zero() {
                 if self.fast_jump || self.vel.x.abs() > Fx::from_ratio(3, 2) {
                     self.fast_jump = true;
@@ -1972,15 +2185,15 @@ impl Player {
 
     /// State 0 (NormalUpdate, references/Celeste.exe.cs.d/Celeste/Player.cs:3573-3850).
     ///
-    /// The within-tick order mirrors vanilla: grab/duck (not implemented, see the
-    /// deviation declaration) -> dash trigger (references/Celeste.exe.cs.d/Celeste/Player.cs:3615-3619 `if (CanDash)`) -> running
+    /// The within-tick order mirrors vanilla: grab/duck -> dash trigger (references/Celeste.exe.cs.d/Celeste/Player.cs:3615-3619 `if (CanDash)`) -> running
     /// (references/Celeste.exe.cs.d/Celeste/Player.cs:3714-3724) -> maxFall (references/Celeste.exe.cs.d/Celeste/Player.cs:3726-3736) -> gravity (references/Celeste.exe.cs.d/Celeste/Player.cs:3776-3789, airborne
     /// only) -> varJump clamp (references/Celeste.exe.cs.d/Celeste/Player.cs:3791-3797) -> jump decision (references/Celeste.exe.cs.d/Celeste/Player.cs:3802-3849, including
-    /// the wall jump) -> movement solve -> coyote/buffer decay. As in vanilla, the outer
-    /// movement still runs when NormalUpdate returns a different state
+    /// the wall jump) -> movement solve. Coyote/buffer maintenance happened in the
+    /// shared tick head. As in vanilla, outer movement still runs when NormalUpdate returns a different state
     /// (`references/Celeste.exe.cs.d/Celeste/Player.cs:1798-1805`).
     fn normal_update(&mut self, input: &Input, rooms: &[Room]) {
         self.normal_update_logic(input, rooms);
+        self.automatic_unduck(rooms);
         self.normal_movement_tail(rooms);
     }
 
@@ -2021,9 +2234,16 @@ impl Player {
             }
         }
 
-        // Duck enter/exit (references/Celeste.exe.cs.d/Celeste/Player.cs:3745-3757): press down while grounded to duck; standing up
-        // needs CanUnDuck, and when blocked with zero horizontal speed, vanilla probes a
-        // 4px crawl position (references/Celeste.exe.cs.d/Celeste/Player.cs:3750).
+        // Dash trigger (references/Celeste.exe.cs.d/Celeste/Player.cs:3590-3592 + `CanDash` references/Celeste.exe.cs.d/Celeste/Player.cs:1074-1089): the dash button was
+        // pressed (within the buffer window), the cooldown has ended, and dashes remain.
+        if self.dash_buffer > 0 && self.dash_cooldown == 0 && self.dashes > 0 {
+            self.start_dash(input, rooms); // StartDash (references/Celeste.exe.cs.d/Celeste/Player.cs:4218-4228) -> State 2
+            return; // speed is 0 this tick (DashBegin zeroes it); go straight to movement
+        }
+
+        // Duck enter/exit (references/Celeste.exe.cs.d/Celeste/Player.cs:3745-3757).
+        // CanDash returns before this block (references/Celeste.exe.cs.d/Celeste/Player.cs:3615-3651),
+        // preserving grounded ducking for DashBegin's wavedash path.
         if self.ducking {
             if self.on_ground && input.axis_y() != Fx::one() {
                 if self.can_unduck(rooms) {
@@ -2032,11 +2252,11 @@ impl Player {
                     for i in (1..=4i32).rev() {
                         let px = Fx::from_int(i);
                         if self.can_unduck_at(rooms, self.pos.x + px) {
-                            self.pos.x += Fx::from_ratio(5, 6); // MoveH(50*dt) (references/Celeste.exe.cs.d/Celeste/Player.cs:3753)
+                            self.move_h_without_speed_change(rooms, Fx::from_ratio(5, 6));
                             break;
                         }
                         if self.can_unduck_at(rooms, self.pos.x - px) {
-                            self.pos.x -= Fx::from_ratio(5, 6);
+                            self.move_h_without_speed_change(rooms, -Fx::from_ratio(5, 6));
                             break;
                         }
                     }
@@ -2044,13 +2264,6 @@ impl Player {
             }
         } else if self.on_ground && input.axis_y() == Fx::one() && self.vel.y >= Fx::zero() {
             self.ducking = true; // references/Celeste.exe.cs.d/Celeste/Player.cs:3753-3757
-        }
-
-        // Dash trigger (references/Celeste.exe.cs.d/Celeste/Player.cs:3590-3592 + `CanDash` references/Celeste.exe.cs.d/Celeste/Player.cs:1074-1089): the dash button was
-        // pressed (within the buffer window), the cooldown has ended, and dashes remain.
-        if self.dash_buffer > 0 && self.dash_cooldown == 0 && self.dashes > 0 {
-            self.start_dash(input, rooms); // StartDash (references/Celeste.exe.cs.d/Celeste/Player.cs:4218-4228) -> State 2
-            return; // speed is 0 this tick (DashBegin zeroes it); go straight to movement
         }
 
         // Horizontal: vanilla's two branches (references/Celeste.exe.cs.d/Celeste/Player.cs:3714-3724) -- same-direction overspeed
@@ -2109,7 +2322,12 @@ impl Player {
                 && self.vel.y >= Fx::zero()
                 && self.wall_slide_ticks > 0
                 && wall_ahead
+                && self.can_unduck(rooms)
             {
+                // references/Celeste.exe.cs.d/Celeste/Player.cs:3756-3762:
+                // the wall-slide condition includes `CanUnDuck`, then the body runs
+                // `Ducking = false; wallSlideDir = Facing;` before easing the fall.
+                self.ducking = false;
                 self.wall_slide_dir = self.facing;
             }
             if self.wall_slide_dir != 0 {
@@ -2125,7 +2343,7 @@ impl Player {
                     self.wall_slide_dust();
                 }
             }
-            let half = (input.jump || self.auto_jump > 0) && self.vel.y.abs() < HALF_GRAV_THRESHOLD;
+            let half = (input.jump || self.auto_jump) && self.vel.y.abs() < HALF_GRAV_THRESHOLD;
             let rate = if half { HALF_GRAVITY } else { GRAVITY };
             approach(&mut self.vel.y, target, rate);
         }
@@ -2135,7 +2353,7 @@ impl Player {
         // release -> the timer is zeroed. This is "variable jump height", with no extra
         // release speed cut.
         if self.var_jump > 0 {
-            if input.jump || self.auto_jump > 0 {
+            if input.jump || self.auto_jump {
                 // references/Celeste.exe.cs.d/Celeste/Player.cs:3883: `Speed.Y = Math.Min(Speed.Y, varJumpSpeed)`.
                 self.vel.y = self.vel.y.min(self.var_jump_speed);
             } else {
@@ -2151,44 +2369,40 @@ impl Player {
         if self.jump_buffer > 0 {
             if self.on_ground || self.coyote > 0 {
                 self.jump(move_x, true);
-            } else if self.wall_jump_check(rooms, 1) {
-                if self.climb_jump_check(input, 1) {
-                    self.climb_jump();
-                } else {
-                    self.wall_jump(rooms, -1);
-                }
-            } else if self.wall_jump_check(rooms, -1) {
-                if self.climb_jump_check(input, -1) {
-                    self.climb_jump();
-                } else {
-                    self.wall_jump(rooms, 1);
+            } else if self.can_unduck(rooms) {
+                // references/Celeste.exe.cs.d/Celeste/Player.cs:3809-3840: every
+                // airborne branch requires CanUnDuck; ClimbJump has priority over
+                // the post-dash SuperWallJump.
+                if self.wall_jump_check(rooms, 1) {
+                    if self.climb_jump_check(input, 1) {
+                        self.climb_jump();
+                    } else if self.dash_attack > 0 && self.super_wall_jump_angle_check() {
+                        self.super_wall_jump(-1);
+                    } else {
+                        self.wall_jump(rooms, -1);
+                    }
+                } else if self.wall_jump_check(rooms, -1) {
+                    if self.climb_jump_check(input, -1) {
+                        self.climb_jump();
+                    } else if self.dash_attack > 0 && self.super_wall_jump_angle_check() {
+                        self.super_wall_jump(1);
+                    } else {
+                        self.wall_jump(rooms, 1);
+                    }
                 }
             }
         }
     }
 
-    /// Shared post-state movement and grounded/coyote bookkeeping for NormalUpdate.
+    /// Shared post-state movement for NormalUpdate. Grounded is recomputed at the
+    /// next update head; only a downward collision sets it in this movement tail.
     fn normal_movement_tail(&mut self, rooms: &[Room]) {
         self.slide_x(rooms);
-        self.on_ground = false;
         self.slide_y(rooms);
-        if !self.on_ground {
-            self.on_ground = self.hits(rooms, self.pos.x, self.pos.y + Fx::one());
-        }
-        // Stand up in the air (references/Celeste.exe.cs.d/Celeste/Player.cs:1807-1809): falling with nothing overhead -> cancel
-        // ducking.
-        if !self.on_ground && self.vel.y > Fx::zero() && self.coyote == 0 && self.can_unduck(rooms)
-        {
-            self.ducking = false;
-        }
-        // Coyote time: refresh while grounded, decay once airborne. The jump buffer is
-        // not decayed here -- `sample_input_edges` already ages it every tick, matching
-        // `VirtualButton.Update` (`Monocle/VirtualButton.cs`).
-        if self.on_ground {
-            self.coyote = COYOTE_FRAMES;
-        } else if self.coyote > 0 {
-            self.coyote -= 1;
-        }
+        // Coyote time is refreshed/decayed in `update_head` (the shared head of
+        // `Player.Update`, references/Celeste.exe.cs.d/Celeste/Player.cs:1581-1589), which runs for every
+        // state. The jump buffer is not decayed here either -- `sample_input_edges` already ages
+        // it every tick, matching `VirtualButton.Update` (`Monocle/VirtualButton.cs`).
     }
 
     /// Whether the hitbox intersects a solid in **any** touched room; `Some` returns the
@@ -2407,6 +2621,22 @@ impl Player {
     /// (references/Celeste.exe.cs.d/Celeste/Player.cs:3181-3208): a **grounded** dash that can crouch at the wall ducks instead of
     /// stopping, otherwise a horizontal dash slides around a 1px-out corner (see
     /// [`Player::corner_correct_dash_h`]).
+    fn automatic_unduck(&mut self, rooms: &[Room]) {
+        // Player.Update performs this before MoveH/MoveV
+        // (references/Celeste.exe.cs.d/Celeste/Player.cs:1795-1805).
+        if !self.on_ground && self.vel.y > Fx::zero() && self.coyote == 0 && self.can_unduck(rooms)
+        {
+            self.ducking = false;
+        }
+    }
+
+    fn move_h_without_speed_change(&mut self, rooms: &[Room], amount: Fx) {
+        let speed = self.vel.x;
+        self.vel.x = amount;
+        self.slide_x(rooms);
+        self.vel.x = speed;
+    }
+
     fn slide_x(&mut self, rooms: &[Room]) {
         let mut dx = self.vel.x;
         while dx != Fx::zero() {
@@ -2425,6 +2655,15 @@ impl Player {
                         return;
                     }
                 }
+                // references/Celeste.exe.cs.d/Celeste/Player.cs:3217-3227:
+                // `if (wallSpeedRetentionTimer <= 0f) { wallSpeedRetained = Speed.X;
+                // wallSpeedRetentionTimer = 0.06f; } Speed.X = 0f;
+                // dashAttackTimer = 0f;`. Save before zeroing, and do not re-arm while active.
+                if self.wall_speed_retention_ticks == 0 {
+                    self.wall_speed_retained = self.vel.x;
+                    self.wall_speed_retention_ticks = WALL_SPEED_RETENTION_TICKS;
+                }
+                self.dash_attack = 0;
                 self.pos.x = edge_x(nx, step);
                 self.vel.x = Fx::zero();
                 return;
@@ -2682,7 +2921,8 @@ mod tests {
         for y in 0..3 {
             room.tiles.set(2, y, 1);
         }
-        let mut p = Player::new(Vec2::from_f32s(0.0, 16.0));
+        // Stand on the floor, not inside it: floor top 24 - hitbox height 11 = 13.
+        let mut p = Player::new(Vec2::from_f32s(0.0, 13.0));
         let i = Input {
             right: true,
             ..Input::default()
@@ -2941,7 +3181,7 @@ mod tests {
         // `VirtualButton.Update` ages `bufferCounter` every tick, so the press is spent
         // after `JUMP_BUFFER_FRAMES` ticks even though the dash gate stays shut.
         for _ in 0..JUMP_BUFFER_FRAMES {
-            p.step(&Input::default(), std::slice::from_ref(&room));
+            p.step(&press, std::slice::from_ref(&room));
         }
         assert_eq!(p.dash_buffer, 0, "the buffer must expire while unspendable");
 
@@ -2952,6 +3192,172 @@ mod tests {
         assert_eq!(p.dash_cooldown, 0, "fixture: the cooldown has ended");
         assert!(p.dashes > 0, "fixture: a dash is available again");
         assert_eq!(p.state, 0, "a stale dash press must not start a dash");
+    }
+
+    #[test]
+    fn released_jump_and_dash_buttons_clear_their_buffers() {
+        let mut p = Player::new(Vec2::from_f32s(8.0, 13.0));
+        let held = Input {
+            jump: true,
+            dash: true,
+            ..Input::default()
+        };
+        p.sample_input_edges(&held);
+        assert_eq!(p.jump_buffer, JUMP_BUFFER_FRAMES);
+        assert_eq!(p.dash_buffer, JUMP_BUFFER_FRAMES as u16);
+
+        // VirtualButton.cs:121-126 clears bufferCounter in the same update that
+        // observes !flag; release must not wait for the 0.08s timeout.
+        p.sample_input_edges(&Input::default());
+        assert_eq!(p.jump_buffer, 0);
+        assert_eq!(p.dash_buffer, 0);
+    }
+
+    #[test]
+    fn frozen_input_updates_aim_and_edges_without_advancing_scene_timers() {
+        let mut p = Player::new(Vec2::from_f32s(8.0, 13.0));
+        p.dash_attack = 9;
+        p.freeze_ticks = 3;
+        let up_jump = Input {
+            up: true,
+            jump: true,
+            ..Input::default()
+        };
+        p.sample_frozen_input(&up_jump);
+        assert_eq!(p.last_aim, Vec2::new(Fx::zero(), -Fx::one()));
+        assert_eq!(p.jump_buffer, JUMP_BUFFER_FRAMES);
+        assert_eq!(p.dash_attack, 9, "frozen scene timers do not advance");
+        assert_eq!(p.freeze_ticks, 3, "the service owns the freeze countdown");
+        p.sample_frozen_input(&up_jump);
+        assert_eq!(
+            p.jump_buffer,
+            JUMP_BUFFER_FRAMES - 1,
+            "VirtualButton bufferCounter decays on a held frozen tick"
+        );
+        assert_eq!(p.dash_attack, 9);
+
+        let down = Input {
+            down: true,
+            ..Input::default()
+        };
+        p.sample_frozen_input(&down);
+        assert_eq!(p.last_aim, Vec2::new(Fx::zero(), Fx::one()));
+        assert_eq!(p.jump_buffer, 0, "release is observed while frozen");
+        assert_eq!(p.dash_attack, 9);
+    }
+
+    #[test]
+    fn horizontal_collision_saves_speed_clears_attack_and_restores_off_wall() {
+        let mut room = corner_room(4, 4, &[(2, 1), (2, 2)]);
+        let mut p = Player::new(Vec2::from_f32s(8.0, 5.0));
+        p.vel.x = DASH_SPEED;
+        p.dash_attack = DASH_ATTACK_TICKS;
+        p.slide_x(std::slice::from_ref(&room));
+
+        assert_eq!(p.pos.x, Fx::from_int(8), "flush with the wall at x=16");
+        assert_eq!(p.vel.x, Fx::zero());
+        assert_eq!(p.wall_speed_retained, DASH_SPEED);
+        assert_eq!(
+            p.wall_speed_retention_ticks, WALL_SPEED_RETENTION_TICKS,
+            "OnCollideH arms 0.06s before clearing Speed.X"
+        );
+        assert_eq!(p.dash_attack, 0, "OnCollideH clears dashAttackTimer");
+
+        room.tiles.set(2, 1, 0);
+        room.tiles.set(2, 2, 0);
+        p.update_head(&Input::default(), std::slice::from_ref(&room));
+        assert_eq!(
+            p.vel.x, DASH_SPEED,
+            "Player.Update restores the retained component after leaving the wall"
+        );
+        assert_eq!(p.wall_speed_retention_ticks, 0);
+    }
+
+    #[test]
+    fn wall_speed_retention_has_four_60hz_update_heads_and_cancels_on_reversal() {
+        let room = corner_room(4, 4, &[(2, 1), (2, 2)]);
+        let mut p = Player::new(Vec2::from_f32s(8.0, 5.0));
+        p.vel.x = DASH_SPEED;
+        p.slide_x(std::slice::from_ref(&room));
+        assert_eq!(p.wall_speed_retention_ticks, 4);
+
+        // 0.06 - n/60 remains positive for n=1,2,3 and becomes negative at n=4.
+        for expected in [3, 2, 1, 0] {
+            p.update_head(&Input::default(), std::slice::from_ref(&room));
+            assert_eq!(p.wall_speed_retention_ticks, expected);
+            assert_eq!(p.vel.x, Fx::zero(), "the wall is still beside the player");
+        }
+
+        p.wall_speed_retention_ticks = WALL_SPEED_RETENTION_TICKS;
+        p.vel.x = -Fx::one();
+        p.update_head(&Input::default(), std::slice::from_ref(&room));
+        assert_eq!(p.wall_speed_retention_ticks, 0);
+        assert_eq!(
+            p.vel.x,
+            -Fx::one(),
+            "opposite signed speed cancels instead of restoring"
+        );
+    }
+
+    #[test]
+    fn state_changes_run_normal_dash_and_climb_hooks_in_order() {
+        let mut p = Player::new(Vec2::ZERO);
+        p.max_fall = FAST_MAX_FALL;
+        p.wall_boost_ticks = WALL_BOOST_TICKS;
+        p.wall_speed_retention_ticks = WALL_SPEED_RETENTION_TICKS;
+        p.hop_wait_x = 1;
+        p.wall_slide_ticks = 3;
+        p.set_state(2);
+        assert_eq!(p.wall_boost_ticks, 0, "NormalEnd before DashBegin");
+        assert_eq!(p.wall_speed_retention_ticks, 0);
+        assert_eq!(p.hop_wait_x, 0);
+        assert_eq!(p.wall_slide_ticks, WALLSLIDE_TICKS, "DashBegin = 1.2s");
+        assert_eq!(p.max_fall, FAST_MAX_FALL, "NormalBegin has not run yet");
+
+        p.set_state(0);
+        assert_eq!(p.max_fall, MAX_FALL, "NormalBegin restores 160 px/s");
+        p.set_state(1);
+        p.wall_speed_retention_ticks = WALL_SPEED_RETENTION_TICKS;
+        p.set_state(0);
+        assert_eq!(
+            p.wall_speed_retention_ticks, 0,
+            "ClimbEnd clears retention before NormalBegin"
+        );
+    }
+
+    #[test]
+    fn ducked_wall_slide_requires_headroom_and_stands_before_sliding() {
+        let right = Input {
+            right: true,
+            ..Input::default()
+        };
+        let fixture = |ceiling: bool| {
+            let mut extra = vec![(2, 0), (2, 1), (2, 2)];
+            if ceiling {
+                extra.push((1, 1));
+            }
+            let room = corner_room(4, 4, &extra);
+            let mut p = Player::new(Vec2::from_f32s(8.0, 11.0));
+            p.ducking = true;
+            p.facing = 1;
+            p.move_x = Fx::one();
+            p.on_ground = false;
+            p.vel.y = Fx::one();
+            p.wall_slide_ticks = WALLSLIDE_TICKS;
+            (room, p)
+        };
+
+        let (blocked_room, mut blocked) = fixture(true);
+        assert!(!blocked.can_unduck(std::slice::from_ref(&blocked_room)));
+        blocked.normal_update_logic(&right, std::slice::from_ref(&blocked_room));
+        assert!(blocked.ducking, "low ceiling forbids the unduck");
+        assert_eq!(blocked.wall_slide_dir, 0, "CanUnDuck gates the slide");
+
+        let (open_room, mut open) = fixture(false);
+        assert!(open.can_unduck(std::slice::from_ref(&open_room)));
+        open.normal_update_logic(&right, std::slice::from_ref(&open_room));
+        assert!(!open.ducking, "the slide stands the player up immediately");
+        assert_eq!(open.wall_slide_dir, 1);
     }
 
     #[test]
@@ -3199,8 +3605,8 @@ mod tests {
     #[test]
     fn walking_across_a_seam_does_not_teleport() {
         let rooms = [seam_room(0.0, true), seam_room(64.0, true)];
-        // Standing on A's floor (row 7, top y=56 -> hitbox top edge y=48).
-        let mut p = Player::new(Vec2::from_f32s(40.0, 48.0));
+        // Standing on A's floor (row 7, top y=56 -> hitbox top edge y=45).
+        let mut p = Player::new(Vec2::from_f32s(40.0, 45.0));
         let walk = Input {
             right: true,
             ..Input::default()
@@ -3478,6 +3884,65 @@ mod tests {
         assert_eq!(p.move_x, Fx::one(), "forceMoveX overrides input for 0.16s");
     }
 
+    /// DashUpdate runs before the first DashCoroutine segment. At that point DashDir
+    /// is still zero, but a grounded buffered jump must already SuperJump
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:4309-4311,4391-4403,
+    /// references/Celeste.exe.cs.d/Monocle/StateMachine.cs:168-177).
+    #[test]
+    fn dash_jump_pressed_during_freeze_is_not_delayed_or_lost() {
+        let room = wide_room();
+        let mut p = settled(&room, 40.0);
+        let input = Input {
+            right: true,
+            jump: true,
+            dash: true,
+            ..Input::default()
+        };
+        p.step(&input, std::slice::from_ref(&room));
+        assert_eq!(p.state, 2, "the dash starts before freeze input");
+        for _ in 0..3 {
+            p.sample_frozen_input(&input);
+        }
+
+        p.step(&input, std::slice::from_ref(&room));
+        assert_eq!(p.state, 0, "SuperJump runs before DashCoroutine sets speed");
+        assert_eq!(p.vel.x, SUPER_JUMP_X);
+        assert_eq!(p.vel.y, JUMP_SPEED);
+        assert!(!p.on_ground);
+    }
+
+    /// Player.Update recomputes onGround from Speed.Y before dash refill and coyote
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:1504-1525,1581-1612). A short
+    /// upward hyper must not probe itself back onto the floor after MoveV.
+    #[test]
+    fn upward_hyper_does_not_restore_grounded_or_allow_a_second_jump() {
+        let room = wide_room();
+        let mut p = settled(&room, 40.0);
+        p.vel.y = Fx::from_ratio(-7, 8); // ducked SuperJump: -52.5 px/s
+        p.coyote = 0;
+
+        p.step(&Input::default(), std::slice::from_ref(&room));
+        assert!(
+            !p.on_ground,
+            "upward speed forbids grounded at the update head"
+        );
+        assert_eq!(p.coyote, 0, "SuperJump cleared jumpGraceTimer");
+        assert_eq!(p.vel.y, Fx::from_ratio(-5, 8));
+
+        let jump = Input {
+            jump: true,
+            ..Input::default()
+        };
+        p.step(&jump, std::slice::from_ref(&room));
+        assert!(!p.on_ground);
+        assert_eq!(p.coyote, 0);
+        assert_eq!(
+            p.vel.y,
+            Fx::from_ratio(-1, 2),
+            "a fresh airborne press gets apex half-gravity, not a coyote jump"
+        );
+    }
+
     /// Jumping during a ground horizontal dash = super jump: 260 px/s * Facing, -105
     /// (references/Celeste.exe.cs.d/Celeste/Player.cs:2489-2527).
     #[test]
@@ -3510,6 +3975,98 @@ mod tests {
         assert_eq!(
             p.vel.y, JUMP_SPEED,
             "SuperJump: Speed.Y = -105 (references/Celeste.exe.cs.d/Celeste/Player.cs:2498)"
+        );
+    }
+
+    /// P15: the shared `Player.Update` head decays jumpGraceTimer every airborne tick,
+    /// **including during Dash** (references/Celeste.exe.cs.d/Celeste/Player.cs:1581-1589, before the state
+    /// dispatch; the dash jump tests the current value at references/Celeste.exe.cs.d/Celeste/Player.cs:4400-4403). A horizontal dash
+    /// off a ledge therefore loses the SuperJump once the 0.1s window elapsed, even though the dash itself
+    /// still runs.
+    #[test]
+    fn coyote_expires_during_an_airborne_dash() {
+        // Floor covers the left half only; the player dashes right and leaves the ground
+        // after about one tick.
+        let mut tiles = Tileset::new("Gameplay", 16, 8);
+        for x in 0..8 {
+            tiles.set(x, 7, 1);
+        }
+        let room = Room {
+            name: "half".into(),
+            bounds: RectDef {
+                x: 0.0,
+                y: 0.0,
+                w: 128.0,
+                h: 64.0,
+            },
+            tiles,
+            bg: Tileset::new("Gameplay", 16, 8),
+            entities: Vec::new(),
+            triggers: Vec::new(),
+            script: None,
+            ..Default::default()
+        };
+        let mut p = settled(&room, 52.0);
+        let dash = Input {
+            right: true,
+            dash: true,
+            ..Input::default()
+        };
+        let jump = Input {
+            jump: true,
+            ..Input::default()
+        };
+        // Tick 1: dash begins (2-tick freeze in the service, irrelevant to the pure sim).
+        p.step(&dash, std::slice::from_ref(&room));
+        p.step(&dash, std::slice::from_ref(&room));
+        assert_eq!(p.state, 2, "dashing");
+        let mut airborne_at = None;
+        for tick in 3..=10 {
+            p.step(&dash, std::slice::from_ref(&room));
+            if !p.on_ground && airborne_at.is_none() {
+                airborne_at = Some(tick);
+                break;
+            }
+        }
+        let airborne_at = airborne_at.expect("the dash must leave the ledge");
+        // Still inside the window: one tick of decay leaves coyote = 5, so the dash jump
+        // is still a SuperJump (this is P6's behaviour, kept).
+        p.step(&jump, std::slice::from_ref(&room));
+        assert!(
+            p.vel.x == SUPER_JUMP_X && p.vel.y == JUMP_SPEED,
+            "jumping right after leaving the ledge is still a SuperJump (coyote open)"
+        );
+
+        // Second run: wait out the whole airborne dash. The window closes 6 airborne
+        // ticks after `airborne_at`; the dash itself lasts 10 ticks, so the late part of
+        // the dash is airborne with coyote == 0.
+        let mut p2 = settled(&room, 52.0);
+        p2.step(&dash, std::slice::from_ref(&room));
+        p2.step(&dash, std::slice::from_ref(&room));
+        // Run the dash to its end (10 ticks total) while airborne after ~tick 3.
+        for _ in 3..=10 {
+            p2.step(&dash, std::slice::from_ref(&room));
+        }
+        assert_eq!(
+            airborne_at, 5,
+            "crossing the ledge during tick 4 is observed at the next update head"
+        );
+        // Airborne since tick `airborne_at`; the dash ends at tick 10. At least
+        // 6 airborne ticks ran, so the grace must have decayed to 0 **during** the
+        // dash (audit P15: the head decay now runs in Dash, not only after Normal).
+        assert!(
+            p2.coyote == 0,
+            "airborne dash ticks must expire the 6-tick grace, got {}",
+            p2.coyote
+        );
+        // A jump press now (state may just have left Dash) must not SuperJump: vanilla
+        // reads the decayed jumpGraceTimer.
+        let vel_before = p2.vel;
+        p2.step(&jump, std::slice::from_ref(&room));
+        assert!(
+            !(p2.vel.x == SUPER_JUMP_X && p2.vel.y == JUMP_SPEED),
+            "a SuperJump after the grace expired keeps the dash velocity: {vel_before:?} -> {:?}",
+            p2.vel
         );
     }
 
@@ -4200,8 +4757,11 @@ mod tests {
         );
     }
 
-    /// Climb: grab against a wall -> State 1; hanging drains stamina continuously (still
-    /// 10/s, references/Celeste.exe.cs.d/Celeste/Player.cs:4027); landing refills it (references/Celeste.exe.cs.d/Celeste/Player.cs:1567-1572); releasing the grab lets go
+    /// Climb: grab against a wall -> State 1; hanging drains stamina exactly 10 px/s
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:4085 `Stamina -= 10f * Engine.DeltaTime;`); while
+    /// climbing in state 1 the grounded reset fires from `ClimbUpdate`
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:3936-3940 `if (onGround) { Stamina = 110f; }`), which is separate from
+    /// the NormalUpdate `state != 1` refill (references/Celeste.exe.cs.d/Celeste/Player.cs:1572-1575); releasing the grab lets go
     /// (references/Celeste.exe.cs.d/Celeste/Player.cs:3960-3965).
     #[test]
     fn climb_grabs_drains_stamina_and_lets_go() {
@@ -4236,15 +4796,40 @@ mod tests {
         };
         p.step(&grab, std::slice::from_ref(&room));
         assert_eq!(p.state, 1, "grabbing a wall enters Climb (references/Celeste.exe.cs.d/Celeste/Player.cs:3592-3598)");
+        // Grounded inside Climb: `ClimbUpdate` resets stamina to 110 *before* the idle
+        // drain (references/Celeste.exe.cs.d/Celeste/Player.cs:3936-3940, references/Celeste.exe.cs.d/Celeste/Player.cs:4085), so a tick on the
+        // floor nets exactly 110 minus one drain tick. Zero the grab-start stagger first.
+        p.climb_no_move_ticks = 0;
+        p.step(&grab, std::slice::from_ref(&room));
+        assert_eq!(
+            p.stamina,
+            CLIMB_MAX_STAMINA - CLIMB_IDLE_DRAIN_PER_TICK,
+            "grounded climb tick: reset to 110, then the 10/s drain (references/Celeste.exe.cs.d/Celeste/Player.cs:3936-3940)"
+        );
+
+        // Hang off the floor: no reset any more, and 12 ticks drain exactly
+        // 12 * 10/60 stamina. Asserting the value (not just "less than", which a
+        // one-tick drain would also pass) distinguishes vanilla's rate from a
+        // continuous-drain variant (audit section 10).
+        p.pos.y -= Fx::from_int(24);
+        p.on_ground = false;
+        p.climb_no_move_ticks = 0;
         let before = p.stamina;
         for _ in 0..12 {
             p.step(&grab, std::slice::from_ref(&room));
         }
-        assert!(
-            p.stamina < before,
-            "hanging drains stamina at 10/s (references/Celeste.exe.cs.d/Celeste/Player.cs:4027-4029)"
+        assert_eq!(
+            p.stamina,
+            before - CLIMB_IDLE_DRAIN_PER_TICK * Fx::from_int(12),
+            "hanging drains 10/s exactly (references/Celeste.exe.cs.d/Celeste/Player.cs:4085)"
         );
-        p.step(&Input::default(), std::slice::from_ref(&room));
+
+        // Releasing the grab lets go; after landing, NormalUpdate's grounded reset
+        // refills (references/Celeste.exe.cs.d/Celeste/Player.cs:1572-1575).
+        for _ in 0..40 {
+            p.step(&Input::default(), std::slice::from_ref(&room));
+        }
+        assert!(p.on_ground, "the player must land after letting go");
         assert_eq!(p.stamina, CLIMB_MAX_STAMINA, "ground refills stamina");
         assert_eq!(
             p.state, 0,
@@ -4456,13 +5041,13 @@ mod tests {
     /// Vanilla branches on six conditions (references/Celeste.exe.cs.d/Celeste/Player.cs:3812-3825): facing the wall, grab held,
     /// stamina left, no carry, no grab assist, no `ClimbBlocker`. The first three are the
     /// ones that vary here. The distinguishing numbers come from `ClimbJump()`
-    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:2651-2677): a plain `Jump()` vertical (-105 px/s, references/Celeste.exe.cs.d/Celeste/Player.cs:2454) with **no**
-    /// horizontal impulse -- `WallJump` would instead set 130 px/s away from the wall
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:2651-2677): a plain `Jump()` vertical (-105 px/s) plus
+    /// `40 * moveX` horizontally (references/Celeste.exe.cs.d/Celeste/Player.cs:2453-2454) -- `WallJump` would instead set 130 px/s away from the wall
     /// (references/Celeste.exe.cs.d/Celeste/Player.cs:2585) -- and 27.5 stamina spent when airborne (references/Celeste.exe.cs.d/Celeste/Player.cs:2653-2655).
     ///
     /// This branch is what makes the corner boost work: with no horizontal input the climb
     /// jump also arms the 0.2 s `wallBoostTimer` (references/Celeste.exe.cs.d/Celeste/Player.cs:2659-2662), which re-applies 130 px/s
-    /// toward the wall once the player pushes that way.
+    /// away from the wall once the player pushes that way.
     #[test]
     fn a_grab_jump_into_the_wall_is_a_climb_jump() {
         let room = wall_room(true);
@@ -4499,7 +5084,7 @@ mod tests {
         assert_eq!(
             p.vel.x,
             Fx::zero(),
-            "ClimbJump adds no horizontal impulse, unlike WallJump's 130 px/s (references/Celeste.exe.cs.d/Celeste/Player.cs:2585)"
+            "neutral ClimbJump has no horizontal input boost, unlike WallJump's 130 px/s (references/Celeste.exe.cs.d/Celeste/Player.cs:2585)"
         );
         assert_eq!(
             p.vel.y, JUMP_SPEED,
@@ -4513,6 +5098,96 @@ mod tests {
         assert_eq!(
             p.wall_boost_ticks, WALL_BOOST_TICKS,
             "no horizontal input arms the 0.2 s wall boost (references/Celeste.exe.cs.d/Celeste/Player.cs:2659-2662)"
+        );
+    }
+
+    /// A neutral climb jump followed by away input performs the complete wall boost.
+    /// `ClimbJump` arms the timer (references/Celeste.exe.cs.d/Celeste/Player.cs:2661-2664),
+    /// and the next `Player.Update` consumes it (references/Celeste.exe.cs.d/Celeste/Player.cs:1560-1567).
+    #[test]
+    fn a_neutral_climb_jump_then_away_input_boosts_horizontally() {
+        let mut room = wall_room(true);
+        for y in 0..8 {
+            room.tiles.set(8, y, 0);
+        }
+        let rooms = std::slice::from_ref(&room);
+        let mut p = Player::new(Vec2::from_f32s(56.0, 59.0));
+        p.facing = 1;
+        p.on_ground = false;
+        p.step(
+            &Input {
+                grab: true,
+                ..Input::default()
+            },
+            rooms,
+        );
+        assert_eq!(
+            p.state, 1,
+            "fixture: grab the top corner, not the middle of a wall"
+        );
+        p.step(
+            &Input {
+                grab: true,
+                jump: true,
+                ..Input::default()
+            },
+            rooms,
+        );
+        assert_eq!(
+            p.wall_boost_dir, -1,
+            "fixture: boost points away from the wall"
+        );
+        let stamina = p.stamina;
+
+        let away = Input {
+            grab: true,
+            left: true,
+            ..Input::default()
+        };
+        p.step(&away, rooms);
+        assert!(
+            p.wall_boost_ticks > 0,
+            "the first away-input tick only updates moveX"
+        );
+        p.step(&away, rooms);
+
+        assert_eq!(
+            p.wall_boost_ticks, 0,
+            "the second away-input tick consumes the boost"
+        );
+        assert_eq!(p.stamina, stamina + CLIMBJUMP_DRAIN);
+        assert!(
+            p.vel.x < -RUN,
+            "the boosted speed must remain above ordinary run speed"
+        );
+        assert!(
+            p.pos.x < Fx::from_int(56),
+            "the boost moves away on its activation tick"
+        );
+    }
+
+    /// The 3px default and conditional 5px probe come from
+    /// references/Celeste.exe.cs.d/Celeste/Player.cs:2530-2547.
+    #[test]
+    fn wall_jump_probe_extends_to_five_pixels_only_during_an_up_dash() {
+        let room = wall_room(true);
+        let rooms = std::slice::from_ref(&room);
+        let mut p = settled(&room, 53.0);
+        p.pos.y -= Fx::from_int(16);
+        assert!(
+            !p.wall_jump_check(rooms, 1),
+            "the ordinary 3px probe misses this wall"
+        );
+        p.dash_attack = 1;
+        p.dash_dir = Vec2::new(Fx::zero(), -Fx::one());
+        assert!(
+            p.wall_jump_check(rooms, 1),
+            "a straight-up dash extends the probe to 5px"
+        );
+        p.dash_dir = Vec2::new(Fx::one(), -Fx::one());
+        assert!(
+            !p.wall_jump_check(rooms, 1),
+            "a diagonal dash uses the ordinary probe"
         );
     }
 
@@ -4813,6 +5488,91 @@ mod tests {
         assert!(p.running());
     }
 
+    /// V6: after a non-looping animation (no `goto`) finishes, `CurrentAnimationID` becomes
+    /// `""` (`references/Celeste.exe.cs.d/Monocle/Sprite.cs:158-172`) and the idle branch's
+    /// `CurrentAnimationID != null && !Contains("idle")` restart therefore plays idle on the
+    /// next tick (references/Celeste.exe.cs.d/Celeste/Player.cs:2172-2174). The terminal frame is only
+    /// held for the gap between completion and the restart (`anim_frame_texture`'s
+    /// `last_anim_id` fallback, V4); it must not stick forever.
+    ///
+    /// Scenario: hold Up on the ground (lookUp plays once, no goto), then release:
+    /// `anim_id` must become "idle" again, not stay empty on the terminal lookUp frame.
+    #[test]
+    fn a_finished_nonlooping_animation_returns_to_idle() {
+        let room = wide_room();
+        let table = anim_table();
+        let up = Input {
+            up: true,
+            ..Input::default()
+        };
+        let idle_input = Input::default();
+        let mut p = settled(&room, 100.0);
+        // lookUp fixture: 1 frame x 0.1s delay -> finishes on the first update.
+        p.update_visuals(&table, &up, std::slice::from_ref(&room));
+        assert_eq!(p.anim_id, "lookUp", "holding Up plays lookUp");
+        // 1 frame x 0.1s = 6 ticks until the animation completes and clears anim_id.
+        for _ in 0..8 {
+            p.update_visuals(&table, &up, std::slice::from_ref(&room));
+        }
+        // Finished: anim_id cleared, but holding Up still must not replay it
+        // (references/Celeste.exe.cs.d/Celeste/Player.cs:2167, V4's guard).
+        assert!(p.anim_id.is_empty(), "lookUp (goto-less) finished");
+        p.update_visuals(&table, &up, std::slice::from_ref(&room));
+        assert!(
+            p.anim_id.is_empty(),
+            "lastAnimId guard holds the terminal pose while Up stays pressed"
+        );
+        // Release Up: vanilla's idle restart fires because "" does not contain "idle".
+        p.update_visuals(&table, &idle_input, std::slice::from_ref(&room));
+        assert_eq!(
+            p.anim_id, "idle",
+            "releasing after the finished lookUp must return to idle (V6)"
+        );
+        assert_eq!(
+            p.last_anim_id, "idle",
+            "the restart records the new animation"
+        );
+    }
+
+    /// V7: `Scene.OnInterval(0.05f) { flash = !flash; }`
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:1551-1554) alternates every 3 ticks
+    /// (0.05s), and `IsTired && flash` reddens the body (references/Celeste.exe.cs.d/Celeste/Player.cs:1374-1383).
+    #[test]
+    fn low_stamina_flashes_the_body_every_three_ticks() {
+        let room = wall_room(true);
+        let mut p = settled(&room, 56.0);
+        // Not tired: never flashes red.
+        for _ in 0..12 {
+            p.step(&Input::default(), std::slice::from_ref(&room));
+            assert!(!p.tired_flashing(), "full stamina never tints the body");
+        }
+        // Tired: the flag must alternate, and at no point stay constant for 6 ticks.
+        // The loop re-arms the low stamina every tick because `update_head` refills it
+        // while grounded (references/Celeste.exe.cs.d/Celeste/Player.cs:1567-1572).
+        let mut seen = Vec::new();
+        for _ in 0..12 {
+            p.stamina = Fx::from_int(10);
+            p.step(&Input::default(), std::slice::from_ref(&room));
+            p.stamina = Fx::from_int(10);
+            seen.push(p.tired_flashing());
+        }
+        assert!(
+            seen.iter().any(|v| *v),
+            "tired must flash red at least once"
+        );
+        assert!(
+            seen.iter().any(|v| !v),
+            "tired must return to white as well"
+        );
+        // Vanilla period: alternation every 0.05s = 3 ticks, so the first run
+        // lasts about 3 ticks.
+        let first_change = seen.iter().position(|v| *v != seen[0]).unwrap();
+        assert!(
+            (2..=4).contains(&first_change),
+            "flash toggles with a 0.05s period (~3 ticks), first change at {first_change}"
+        );
+    }
+
     /// The goto branch (references/Celeste.exe.cs.d/Monocle/Sprite.cs:135-157) writes the new id into
     /// `LastAnimationID` -- the same "the animation just played" rule as `Play`.
     #[test]
@@ -4870,8 +5630,8 @@ mod tests {
             p.var_jump, 15,
             "varJumpTimer = 0.25s (references/Celeste.exe.cs.d/Celeste/Player.cs:2619)"
         );
-        assert_eq!(
-            p.auto_jump, 0,
+        assert!(
+            !p.auto_jump,
             "AutoJump = false (references/Celeste.exe.cs.d/Celeste/Player.cs:2620)"
         );
         assert_eq!(p.state, 0);

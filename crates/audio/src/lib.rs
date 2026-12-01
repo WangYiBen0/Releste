@@ -7,8 +7,9 @@
 //!
 //! # Layering
 //! - [`command`]: audio requests (play / stop / volume).
-//! - [`mixer`]: bus volumes, same-frame deduplication, priority preemption (pure logic, tested).
-//! - `fmod_backend`: real FMOD calls (the `fmod` feature, off by default).
+//! - [`mixer`]: bus volumes, priority preemption, playback-state voice accounting
+//!   (pure logic, tested).
+//! - `fmod_backend`: generation probe and recording stub; `fmod_studio`: native calls.
 //! - [`AudioManager`]: the Service wrapper.
 
 #![deny(warnings)]
@@ -27,7 +28,7 @@ pub use fmod_backend::{FmodBackend, FmodGeneration, FmodProbe};
 #[cfg(feature = "fmod")]
 pub use fmod_studio::FmodStudio;
 
-pub use command::{AudioRequest, Bus, SoundHandle, SoundPriority};
+pub use command::{AudioRequest, Bus, SoundHandle, SoundPriority, VolumeTarget};
 pub use mixer::{AudioBackend, Mixer, MixerStats, NullBackend};
 
 /// The ServiceId for audio.
@@ -63,7 +64,12 @@ pub enum AudioError {
 /// Audio service.
 ///
 /// Every game-side audio request goes through [`AudioManager::request`], and the
-/// [`Mixer`] handles deduplication / priority before handing it to the backend.
+/// [`Mixer`] handles priority / voice lifetime before handing it to the backend.
+///
+/// Every play request creates its own instance, like vanilla
+/// (references/Celeste.exe.cs.d/Celeste/Audio.cs:242-251); the category volume
+/// is applied on the FMOD bus / VCA side, not on the instance
+/// (references/Celeste.exe.cs.d/Celeste/Audio.cs:70-92).
 pub struct AudioManager {
     mixer: Mixer,
 }
@@ -88,7 +94,7 @@ impl AudioManager {
         self.mixer.submit(req)
     }
 
-    /// Advances one frame (handles deferred release and dedup-window reset).
+    /// Advances one frame (drops the voices the backend reports as finished).
     pub fn tick(&mut self) {
         self.mixer.tick();
     }

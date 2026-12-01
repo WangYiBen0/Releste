@@ -21,14 +21,14 @@ nix flake check
 nix build .#checks.x86_64-linux.fmt            # rustfmt + nixfmt --check
 nix build .#checks.x86_64-linux.clippy         # -D warnings
 nix build .#checks.x86_64-linux.doc            # rustdoc -D warnings
-nix build .#checks.x86_64-linux.unit-tests     # 183 tests
+nix build .#checks.x86_64-linux.unit-tests     # workspace unit/integration tests
 nix build .#checks.x86_64-linux.lua-tests      # script engine tests with the lua feature on
 nix build .#checks.x86_64-linux.fmod-probe     # FMOD generation detection
 nix build .#checks.x86_64-linux.pre-commit     # git hooks
 nix build .#checks.x86_64-linux.nextest        # cargo-nextest
 
 # Executables
-nix build                                # all binaries -> result/bin/{editor,net-server,content-pipeline}
+nix build                                # all binaries -> result/bin/{releste,releste-editor,releste-net-server,releste-content-pipeline,smh2releste}
 nix build .#packages.x86_64-linux.full   # additionally enables the lua + gamepad features
 
 # Development shell (installs the git hooks)
@@ -53,13 +53,12 @@ channel = "1.98.1"
 components = ["rustfmt", "clippy", "rust-analyzer", "rust-src"]
 ```
 
-The flake reads it through rust-overlay's `fromRustupToolchainFile`, so
-`cargo fmt` (local) and `nix build .#checks.*.fmt` (CI) use the **same rustfmt
-binary**. The pre-commit `rustfmt` hook points at that same toolchain through
-`packageOverrides`.
+The flake reads it through fenix's `fromToolchainFile`, so `cargo fmt`
+(local) and `nix build .#checks.*.fmt` (CI) use the **same pinned rustfmt**.
+The pre-commit `rustfmt` hook uses that toolchain too.
 
-This exists to avoid a trap we already hit: nixpkgs ships one rustfmt while
-rust-overlay provides another, the two rewrite each other's output, and you get
+This avoids a trap we already hit: nixpkgs and a second Rust overlay can ship
+different rustfmt binaries, which rewrite each other's output and produce
 "green locally, red in CI".
 
 ## Building with Cargo (fast iteration)
@@ -68,7 +67,7 @@ rust-overlay provides another, the two rewrite each other's output, and you get
 cargo r                            # run the game (same bin `nix run .` uses)
 cargo r -- --headless --frames 600 # headless CI smoke: prints a frame report, exits 0
 cargo build --workspace
-cargo test --workspace             # 254 tests
+cargo test --workspace             # default-feature workspace tests
 cargo run -p releste-editor
 cargo run -p releste-net-server -- --port 7777
 cargo run -p releste-content-pipeline -- \
@@ -101,7 +100,7 @@ intentionally producing the legacy layout.
 | `crates/input`           | virtual buttons, edge detection, input buffering     | yes                  |
 | `crates/script`          | `CutsceneBridge`, `SimCommand` queue                 | yes                  |
 | `crates/render`          | camera, atlases, batching, wgpu backend              | yes                  |
-| `crates/audio`           | bus mixing, same-frame dedup, priority preemption, FMOD backend | yes       |
+| `crates/audio`           | bus mixing, per-tick command dispatch, priority preemption, FMOD backend | yes |
 | `crates/net-client`      | collaboration protocol, carry state machine, session interpolation | yes |
 | `crates/net-server`      | pure relay (does not understand map content)         | yes                  |
 | `crates/plugin-host`     | `.so` plugin loader: manifest, Fiber, scope, registry, ABI | yes             |
@@ -270,7 +269,8 @@ use an older environment that permits executable stacks. The engine does **not**
 make that modification on the user's behalf.
 
 Without the `fmod` feature the engine uses `NullBackend`, and the **mixing logic
-(dedup / preemption / bus volume) remains fully functional and test-covered**.
+(preemption / bus volume) remains fully functional and test-covered**. Audio
+commands are drained once per game tick; repeated events are not deduplicated.
 
 ### The full pipeline has been verified against vanilla Celeste libraries
 
@@ -356,8 +356,8 @@ textures still need decoding.
 
 ```bash
 nix flake check                    # everything (recommended)
-cargo test --workspace             # 254 tests
+cargo test --workspace             # default-feature workspace tests
 cargo test --workspace --features releste-script/lua,releste-input/gamepad
-                                   # + lua/gamepad: 268 tests (needs make/udev/pkg-config)
+                                   # + lua/gamepad (needs make/udev/pkg-config)
 cargo test -p releste-reload         # includes hot reload end-to-end (real file watching)
 ```

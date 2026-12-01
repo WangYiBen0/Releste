@@ -8,6 +8,10 @@ name = "releste"
 path = "src/main.rs"
 
 [dependencies]
+# The FMOD backend needs `libloading` (dlopen), which does not exist on
+# wasm32; the audio crate is still there (silent `NullBackend`), only the real
+# backend is native-only.
+releste-audio = { path = "../audio" }
 releste-math = { path = "../math" }
 releste-kernel = { path = "../kernel" }
 releste-map = { path = "../map" }
@@ -30,3 +34,6 @@ serde.workspace = true
 toml.workspace = true
 # Machine-readable output for `--trace` / `--script` / `--dump-map` (dev tools).
 serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+releste-audio = { path = "../audio", features = ["fmod"] }

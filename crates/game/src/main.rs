@@ -23,6 +23,7 @@ mod settings;
 mod shake;
 mod skin;
 mod sprites;
+mod tiles;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -186,8 +187,8 @@ impl Args {
         }
     }
 
-    /// Effective tick count: headless defaults to 600; `--screenshot` defaults to 30
-    /// (the camera chases 1/4 per tick and has converged after 30 ticks, and plugins have started).
+    /// Effective tick count: headless defaults to 600; `--screenshot` defaults to
+    /// 30 ticks so plugins start and the follow camera moves toward its target.
     fn frame_count(&self) -> u64 {
         self.frames
             .unwrap_or(if self.screenshot.is_some() { 30 } else { 600 })

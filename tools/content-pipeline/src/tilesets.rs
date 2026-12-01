@@ -29,37 +29,24 @@ pub fn from_xml(xml: &str) -> Result<TilesetsDoc, XmlError> {
             .map(|set| MaskEntry {
                 mask: parse_mask(&set.mask),
                 tiles: parse_tiles(&set.tiles),
+                sprites: set.sprites.clone(),
             })
             .collect();
-        let center = special_tiles(&element.sets, "center");
-        let padding = special_tiles(&element.sets, "padding");
+        let mut center = special_tiles(&element.sets, "center");
+        let mut padding = special_tiles(&element.sets, "padding");
 
-        // `copy="z"`: inherit the copied tileset's masks / center / padding.
+        // Vanilla reads the child first and then the copied XML into the same lists,
+        // so copied variants append even when the child defines its own.
+        // references/Celeste.exe.cs.d/Celeste/Autotiler.cs:88-96 `ReadInto(terrainType, tileset, item);`
+        // references/Celeste.exe.cs.d/Celeste/Autotiler.cs:125-132 `tiles = data.Center;`
+        // references/Celeste.exe.cs.d/Celeste/Autotiler.cs:156-164 `tiles.Textures.Add(item);`
         if let Some(copy_id) = element.copy.as_deref() {
             if let Some(parent) = tilesets.get(copy_id) {
                 masks.extend(parent.masks.iter().cloned());
+                center.extend(parent.center.iter().copied());
+                padding.extend(parent.padding.iter().copied());
             }
         }
-        let center = if center.is_empty() {
-            element
-                .copy
-                .as_deref()
-                .and_then(|c| tilesets.get(c))
-                .map(|p| p.center.clone())
-                .unwrap_or_default()
-        } else {
-            center
-        };
-        let padding = if padding.is_empty() {
-            element
-                .copy
-                .as_deref()
-                .and_then(|c| tilesets.get(c))
-                .map(|p| p.padding.clone())
-                .unwrap_or_default()
-        } else {
-            padding
-        };
 
         // Ascending wildcard count (most specific matches first), matching vanilla `Masked.Sort`.
         masks.sort_by_key(|m| m.wildcards());
@@ -147,7 +134,7 @@ mod tests {
     fn copy_inherits_masks_center_and_padding() {
         let xml = r#"<Data>
   <Tileset id="z" path="template">
-    <set mask="x0x-111-x1x" tiles="0,0;1,0"/>
+    <set mask="x0x-111-x1x" tiles="0,0;1,0" sprites="grass_top_a, dead_top_a"/>
     <set mask="center" tiles="4,0"/>
     <set mask="padding" tiles="5,0"/>
   </Tileset>
@@ -157,8 +144,30 @@ mod tests {
         let snow = doc.def('3').expect("snow defined");
         assert_eq!(snow.path, "tilesets/snow");
         assert_eq!(snow.masks.len(), 1, "inherits the template mask");
+        assert_eq!(
+            snow.masks[0].sprites,
+            vec!["grass_top_a".to_string(), "dead_top_a".to_string()]
+        );
         assert_eq!(snow.center, vec![(4, 0)]);
         assert_eq!(snow.padding, vec![(5, 0)]);
+    }
+
+    #[test]
+    fn copy_appends_parent_center_and_padding_after_child_variants() {
+        let xml = r#"<Data>
+  <Tileset id="z" path="template">
+    <set mask="center" tiles="4,0;5,0"/>
+    <set mask="padding" tiles="6,0;7,0"/>
+  </Tileset>
+  <Tileset id="g" copy="z" path="grass">
+    <set mask="center" tiles="1,2"/>
+    <set mask="padding" tiles="3,4"/>
+  </Tileset>
+</Data>"#;
+        let doc = from_xml(xml).expect("parses");
+        let grass = doc.def('g').expect("grass defined");
+        assert_eq!(grass.center, vec![(1, 2), (4, 0), (5, 0)]);
+        assert_eq!(grass.padding, vec![(3, 4), (6, 0), (7, 0)]);
     }
 
     #[test]
@@ -198,5 +207,60 @@ mod tests {
         assert!(!snow.masks.is_empty(), "snow inherits the template masks");
         let dirt = doc.def('1').expect("tileset 1 (dirt) defined");
         assert_eq!(dirt.ignores, vec!['g']);
+        let grass = doc.def('h').expect("tileset h (grass) defined");
+        assert!(
+            grass
+                .masks
+                .iter()
+                .any(|mask| mask.sprites == vec!["grass_top_a".to_string()]),
+            "the real OverlapSprites survive conversion"
+        );
+
+        // Vanilla ReadInto appends the copied parent after the child's own
+        // entries (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:88-96).
+        // The real parent z has center/padding (5,0) through (5,14)
+        // (references/Celeste/Content/Graphics/ForegroundTiles.xml:105-106).
+        let inherited: Vec<_> = (0..15).map(|y| (5, y)).collect();
+        for id in ['g', 'G'] {
+            let def = doc.def(id).expect("reflection tileset defined");
+            let mut expected_center = vec![(5, 12), (5, 13), (5, 14)];
+            expected_center.extend(inherited.iter().copied());
+            assert_eq!(def.center, expected_center, "tileset {id} center order");
+            assert_eq!(def.padding, inherited, "tileset {id} padding order");
+        }
+        for id in ['i', 'j'] {
+            let def = doc.def(id).expect("summit tileset defined");
+            let mut expected_center: Vec<_> = (6..15).map(|y| (5, y)).collect();
+            expected_center.extend(inherited.iter().copied());
+            let mut expected_padding: Vec<_> = (0..6).map(|y| (5, y)).collect();
+            expected_padding.extend(inherited.iter().copied());
+            assert_eq!(def.center, expected_center, "tileset {id} center order");
+            assert_eq!(def.padding, expected_padding, "tileset {id} padding order");
+        }
+
+        let lostlevels = doc.def('m').expect("lostlevels tileset defined");
+        let mut expected_center = vec![(5, 6); 13];
+        expected_center.extend([
+            (5, 7),
+            (5, 8),
+            (5, 9),
+            (5, 10),
+            (5, 11),
+            (5, 13),
+            (5, 14),
+            (5, 7),
+            (5, 8),
+            (5, 9),
+            (5, 10),
+            (5, 11),
+            (5, 13),
+            (5, 14),
+            (5, 12),
+        ]);
+        expected_center.extend(inherited.iter().copied());
+        let mut expected_padding: Vec<_> = (0..6).map(|y| (5, y)).collect();
+        expected_padding.extend(inherited);
+        assert_eq!(lostlevels.center, expected_center);
+        assert_eq!(lostlevels.padding, expected_padding);
     }
 }

@@ -1,8 +1,8 @@
 //! FMOD backend (the `fmod` feature).
 //!
 //! # The user provides the shared library (AGENTS.md 4.7)
-//! This module does **not link** FMOD; it opens
-//! `libfmod.so` / `fmod.dll` / `libfmod.dylib` at runtime with `libloading`.
+//! This module does **not link** FMOD; its public default entry probes the
+//! platform Studio library first, then retains the core Ex/Legacy fallback.
 //!
 //! - Build time: `build.rs` probes for the library location and, when it is
 //!   missing, reports the error in the format AGENTS.md specifies
@@ -80,8 +80,28 @@ impl FmodProbe {
     }
 }
 
-/// Platform default library name.
+/// Platform default Studio library name used by [`FmodBackend::new`].
+///
+/// Vanilla imports Studio creation from fmodstudio, not the core fmod library.
+// references/Celeste.exe.cs.d/FMOD/Studio/System.cs:374-375 `[DllImport("fmodstudio")] private static extern RESULT FMOD_Studio_System_Create(out IntPtr studiosystem, uint headerversion);`
 pub fn default_library_name() -> &'static str {
+    studio_library_names()[0]
+}
+
+/// Platform Studio names, including the versioned vanilla Linux soname.
+fn studio_library_names() -> &'static [&'static str] {
+    if cfg!(target_os = "windows") {
+        &["fmodstudio.dll"]
+    } else if cfg!(target_os = "macos") {
+        &["libfmodstudio.dylib"]
+    } else {
+        &["libfmodstudio.so", "libfmodstudio.so.10"]
+    }
+}
+
+/// Core library fallback used to identify explicit Ex/Legacy installations.
+// references/Celeste.exe.cs.d/FMOD/Factory.cs:22-23 `[DllImport("fmod")] private static extern RESULT FMOD_System_Create(out IntPtr system);`
+fn default_core_library_name() -> &'static str {
     if cfg!(target_os = "windows") {
         "fmod.dll"
     } else if cfg!(target_os = "macos") {
@@ -96,23 +116,38 @@ pub fn probed_library_path() -> Option<PathBuf> {
     option_env!("RELESTE_FMOD_PATH").map(PathBuf::from)
 }
 
-/// Candidate library paths: environment variables first, then the build-script probe result, then the platform default name.
+/// Candidate library paths: explicit overrides first, then Studio auto-probe,
+/// then the build-script probe and core default for explicit Ex/Legacy setups.
 fn candidate_paths() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for var in ["RELESTE_FMOD_LIB", "RELESTE_FMOD_PATH"] {
+    for var in [
+        "RELESTE_FMOD_STUDIO_LIB",
+        "RELESTE_FMOD_LIB",
+        "RELESTE_FMOD_PATH",
+    ] {
         if let Ok(v) = std::env::var(var) {
-            if !v.is_empty() && !out.contains(&PathBuf::from(&v)) {
-                out.push(PathBuf::from(v));
-            }
+            push_candidate(&mut out, PathBuf::from(v));
         }
     }
-    if let Some(p) = probed_library_path() {
-        if !out.contains(&p) {
-            out.push(p);
-        }
-    }
-    out.push(PathBuf::from(default_library_name()));
+    append_default_candidates(&mut out);
     out
+}
+
+/// Adds environment-independent defaults, keeping Studio ahead of core FMOD.
+fn append_default_candidates(out: &mut Vec<PathBuf>) {
+    for name in studio_library_names() {
+        push_candidate(out, PathBuf::from(name));
+    }
+    if let Some(path) = probed_library_path() {
+        push_candidate(out, path);
+    }
+    push_candidate(out, PathBuf::from(default_core_library_name()));
+}
+
+fn push_candidate(out: &mut Vec<PathBuf>, path: PathBuf) {
+    if !path.as_os_str().is_empty() && !out.contains(&path) {
+        out.push(path);
+    }
 }
 
 /// Probes the API generation by symbol.
@@ -176,6 +211,8 @@ pub struct FmodBackend {
     _library: Library,
     probe: FmodProbe,
     next_handle: u64,
+    /// Handles the stub still considers alive.
+    playing: std::collections::HashSet<u64>,
 }
 
 impl FmodBackend {
@@ -220,6 +257,7 @@ impl FmodBackend {
                         _library: library,
                         probe,
                         next_handle: 0,
+                        playing: std::collections::HashSet::new(),
                     });
                 }
                 Err(e) => {
@@ -268,22 +306,37 @@ impl AudioBackend for FmodBackend {
         // Full wiring needs generation-specific C API calls (see the module docs).
         // For now just increment the handle so the mixing layer stays usable.
         self.next_handle += 1;
+        let handle = self.next_handle;
+        self.playing.insert(handle);
         tracing::debug!(
             event,
-            handle = self.next_handle,
+            handle,
             generation = self.probe.generation.describe(),
             "fmod play (stub)"
         );
-        Ok(self.next_handle)
+        Ok(handle)
     }
 
     fn stop(&mut self, handle: u64) {
         tracing::debug!(handle, "fmod stop (stub)");
+        self.playing.remove(&handle);
     }
 
     fn stop_all(&mut self) {
         tracing::debug!("fmod stop_all (stub)");
         self.next_handle = 0;
+        self.playing.clear();
+    }
+
+    fn is_playing(&mut self, handle: u64) -> bool {
+        // Recording-stub approximation: unlike the native Studio backend, this
+        // probe does not observe natural playback completion.
+        self.playing.contains(&handle)
+    }
+
+    fn stop_with(&mut self, handle: u64, fade: bool) {
+        tracing::debug!(handle, fade, "fmod stop_with (stub)");
+        self.playing.remove(&handle);
     }
 
     fn set_bus_volume(&mut self, bus: Bus, volume: f32) {
@@ -307,13 +360,43 @@ mod tests {
     #[test]
     fn default_library_name_is_platform_specific() {
         let name = default_library_name();
-        assert!(name.contains("fmod"), "should mention fmod: {name}");
+        assert!(
+            name.contains("fmodstudio"),
+            "the public default must probe Studio: {name}"
+        );
         assert!(name.ends_with(".so") || name.ends_with(".dll") || name.ends_with(".dylib"));
     }
 
     #[test]
     fn candidates_are_never_empty() {
         assert!(!candidate_paths().is_empty());
+    }
+
+    /// Vanilla's Studio import drives the automatic default, while the core
+    /// name remains only a later Ex/Legacy fallback.
+    // references/Celeste.exe.cs.d/FMOD/Studio/System.cs:374-375 `[DllImport("fmodstudio")] private static extern RESULT FMOD_Studio_System_Create(out IntPtr studiosystem, uint headerversion);`
+    // references/Celeste.exe.cs.d/FMOD/Factory.cs:22-23 `[DllImport("fmod")] private static extern RESULT FMOD_System_Create(out IntPtr system);`
+    #[test]
+    fn default_candidates_probe_studio_before_core() {
+        let mut candidates = Vec::new();
+        append_default_candidates(&mut candidates);
+        assert_eq!(
+            candidates.first().map(PathBuf::as_path),
+            Some(Path::new(default_library_name()))
+        );
+        let core = PathBuf::from(default_core_library_name());
+        let core_position = candidates.iter().rposition(|path| path == &core).unwrap();
+        for name in studio_library_names() {
+            let position = candidates
+                .iter()
+                .position(|path| path == &PathBuf::from(name))
+                .unwrap();
+            assert!(position < core_position, "{name} must precede core FMOD");
+        }
+        assert_eq!(candidates.last(), Some(&core));
+        if cfg!(target_os = "linux") {
+            assert!(candidates.contains(&PathBuf::from("libfmodstudio.so.10")));
+        }
     }
 
     #[test]

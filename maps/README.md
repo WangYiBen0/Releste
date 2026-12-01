@@ -1,8 +1,9 @@
 # Sample maps
 
 `.map` is an **engine-native binary format** (see
-[`AGENTS.md` 7.3](../AGENTS.md)) and is not kept under version control - the
-repository only carries text sources.
+[`AGENTS.md` 7.3](../AGENTS.md)). Generated `maps/Gameplay/*.map` files and
+legacy root `maps/*.map` files are ignored; authored maps in other namespaces
+may be tracked under ROADMAP Appendix C.
 
 ## Generating from the vanilla assets
 

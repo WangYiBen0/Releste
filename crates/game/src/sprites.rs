@@ -59,10 +59,9 @@ pub const PLAYER_BANGS_SPRITE: &str = "characters\\player\\bangs00";
 ///   `TwoDashesHairColor = Calc.HexToColor("ff6def")`, replacing NORMAL when `Dashes == 2`,
 ///   references/Celeste.exe.cs.d/Celeste/Player.cs:2038)
 ///
-/// The wiring of these states to simulation fields (`Player.dashes` etc.) activates when dash is implemented;
-/// currently there is no dash (stock 1 and full) -> always NORMAL, matching the vanilla Prologue.
-/// "Options to change colors will come later": these constants are the defaults and a settings file can override them
-/// per state name (see `service::settings`).
+/// `Player::update_hair` selects these states from the live dash count, dash stock
+/// and refill-flash timer. `service::settings` can override these defaults per
+/// state name.
 pub mod hair_color {
     pub const NORMAL: [f32; 4] = [172.0 / 255.0, 50.0 / 255.0, 50.0 / 255.0, 1.0];
     pub const USED: [f32; 4] = [68.0 / 255.0, 183.0 / 255.0, 1.0, 1.0];

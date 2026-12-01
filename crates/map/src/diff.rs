@@ -5,17 +5,42 @@ use std::collections::HashMap;
 use releste_math::Vec2;
 use releste_world::EntityId;
 
-use crate::format::{MapDocument, Props, Room, SyncRule, Tileset};
+use crate::format::{MapDocument, MapStyle, Props, Room, SyncRule, Tileset, TriggerData};
 
 /// Hot-reload patch.
 #[derive(Debug, Clone)]
 pub enum Patch {
     AddEntity(releste_world::EntityData),
     RemoveEntity(EntityId),
-    UpdateEntity { id: EntityId, props: Props },
-    MoveEntity { id: EntityId, pos: Vec2 },
+    UpdateEntity {
+        id: EntityId,
+        props: Props,
+    },
+    MoveEntity {
+        id: EntityId,
+        pos: Vec2,
+    },
     ReplaceTiles(Tileset),
     UpdateSync(Vec<SyncRule>),
+    /// Replace the complete area style, including backdrop fade data.
+    UpdateStyle(MapStyle),
+    /// Replace the v4 metadata of one existing room.
+    UpdateRoomMetadata {
+        room: String,
+        camera_offset_x: f32,
+        camera_offset_y: f32,
+        disable_down_transition: bool,
+    },
+    /// Replace all triggers in one room, including their node lists.
+    UpdateTriggers {
+        room: String,
+        triggers: Vec<TriggerData>,
+    },
+    /// Replace the node list of an existing entity without changing its properties.
+    UpdateEntityNodes {
+        id: EntityId,
+        nodes: Vec<(f32, f32)>,
+    },
 }
 
 /// Compare two maps and produce a patch list.
@@ -25,6 +50,11 @@ pub fn diff(old: &MapDocument, new: &MapDocument) -> Vec<Patch> {
     // Compare sync rules
     if old.sync_rules != new.sync_rules {
         patches.push(Patch::UpdateSync(new.sync_rules.clone()));
+    }
+
+    // Style contains both backdrop lists and their v4 fade configuration.
+    if old.style != new.style {
+        patches.push(Patch::UpdateStyle(new.style.clone()));
     }
 
     // Compare each room
@@ -69,6 +99,26 @@ fn diff_room(old: &Room, new: &Room) -> Vec<Patch> {
     // Tileset change
     if old.tiles != new.tiles {
         patches.push(Patch::ReplaceTiles(new.tiles.clone()));
+    }
+
+    if old.camera_offset_x != new.camera_offset_x
+        || old.camera_offset_y != new.camera_offset_y
+        || old.disable_down_transition != new.disable_down_transition
+    {
+        patches.push(Patch::UpdateRoomMetadata {
+            room: new.name.clone(),
+            camera_offset_x: new.camera_offset_x,
+            camera_offset_y: new.camera_offset_y,
+            disable_down_transition: new.disable_down_transition,
+        });
+    }
+
+    // Triggers have no stable ID, so replace the room's list as one deterministic unit.
+    if old.triggers != new.triggers {
+        patches.push(Patch::UpdateTriggers {
+            room: new.name.clone(),
+            triggers: new.triggers.clone(),
+        });
     }
 
     // Entity diff
@@ -124,7 +174,7 @@ struct EntityRef {
     origin_x: f32,
     origin_y: f32,
     props: Props,
-    /// Nodes take part in the diff too: `introCrusher`'s landing point and `wire`'s polyline depend on them.
+    /// Nodes are copied for AddEntity and compared separately for existing entities.
     nodes: Vec<(f32, f32)>,
 }
 
@@ -176,6 +226,12 @@ fn diff_entities(old: &[EntityRef], new: &[EntityRef]) -> Vec<Patch> {
                 props: new_e.props.clone(),
             });
         }
+        if old_e.nodes != new_e.nodes {
+            patches.push(Patch::UpdateEntityNodes {
+                id: old_e.id,
+                nodes: new_e.nodes.clone(),
+            });
+        }
     }
 
     patches
@@ -184,7 +240,7 @@ fn diff_entities(old: &[EntityRef], new: &[EntityRef]) -> Vec<Patch> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::RectDef;
+    use crate::format::{Backdrop, FadeSegment, RectDef};
     use releste_world::EntityData;
 
     fn doc(rooms: Vec<Room>) -> MapDocument {
@@ -214,6 +270,7 @@ mod tests {
             fg_decals: vec![],
             bg_scenery: crate::format::Tileset::default(),
             fg_scenery: crate::format::Tileset::default(),
+            ..Default::default()
         }
     }
 
@@ -309,6 +366,148 @@ mod tests {
         assert_eq!(d.height, Some(16));
         assert_eq!(d.origin_x, 1.5);
         assert_eq!(d.origin_y, 2.5);
+    }
+
+    #[test]
+    fn each_v4_room_metadata_edit_emits_an_update() {
+        let old = doc(vec![room("r1", vec![])]);
+        let mut camera_x = old.clone();
+        camera_x.rooms[0].camera_offset_x = 1.5;
+        let mut camera_y = old.clone();
+        camera_y.rooms[0].camera_offset_y = -2.0;
+        let mut disable_down = old.clone();
+        disable_down.rooms[0].disable_down_transition = true;
+
+        for new in [camera_x, camera_y, disable_down] {
+            let patches = diff(&old, &new);
+            assert_eq!(
+                patches.len(),
+                1,
+                "v4-only metadata edit must not produce an empty or noisy patch: {patches:?}"
+            );
+            match &patches[0] {
+                Patch::UpdateRoomMetadata {
+                    room,
+                    camera_offset_x,
+                    camera_offset_y,
+                    disable_down_transition,
+                } => {
+                    let expected = &new.rooms[0];
+                    assert_eq!(room.as_str(), "r1");
+                    assert_eq!(*camera_offset_x, expected.camera_offset_x);
+                    assert_eq!(*camera_offset_y, expected.camera_offset_y);
+                    assert_eq!(*disable_down_transition, expected.disable_down_transition);
+                }
+                other => panic!("expected UpdateRoomMetadata, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn v4_trigger_node_edit_replaces_the_room_triggers() {
+        let trigger = TriggerData {
+            kind: "cameraTargetTrigger".into(),
+            x: 0.0,
+            y: 0.0,
+            width: 32.0,
+            height: 32.0,
+            properties: Default::default(),
+            nodes: vec![(16.0, 24.0)],
+        };
+        let mut old_room = room("r1", vec![]);
+        old_room.triggers = vec![trigger];
+        let old = doc(vec![old_room]);
+        let mut new = old.clone();
+        new.rooms[0].triggers[0].nodes = vec![(80.0, 96.0), (112.0, 128.0)];
+
+        let patches = diff(&old, &new);
+        assert_eq!(patches.len(), 1, "got {patches:?}");
+        match &patches[0] {
+            Patch::UpdateTriggers { room, triggers } => {
+                assert_eq!(room.as_str(), "r1");
+                assert_eq!(triggers, &new.rooms[0].triggers);
+            }
+            other => panic!("expected UpdateTriggers, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v4_backdrop_fade_edit_replaces_the_map_style() {
+        let mut old = doc(vec![]);
+        let mut backdrop = Backdrop::new("parallax");
+        backdrop.texture = "bgs/00/bg0".into();
+        old.style.backgrounds.push(backdrop);
+        let mut new = old.clone();
+        new.style.backgrounds[0].fade_in = true;
+        new.style.backgrounds[0].fade_x = vec![FadeSegment {
+            pos_from: -160.0,
+            pos_to: 0.0,
+            from: 0.0,
+            to: 1.0,
+        }];
+        new.style.backgrounds[0].fade_y = vec![FadeSegment {
+            pos_from: -90.0,
+            pos_to: 90.0,
+            from: 1.0,
+            to: 0.25,
+        }];
+
+        let patches = diff(&old, &new);
+        assert_eq!(patches.len(), 1, "got {patches:?}");
+        match &patches[0] {
+            Patch::UpdateStyle(style) => assert_eq!(style, &new.style),
+            other => panic!("expected UpdateStyle, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn existing_entity_node_edit_emits_an_update() {
+        let mut original = entity(7, "introCrusher", 8.0, 16.0);
+        original.nodes = vec![(8.0, 80.0)];
+        let old = doc(vec![room("r1", vec![original])]);
+        let mut new = old.clone();
+        new.rooms[0].entities[0].nodes = vec![(8.0, 112.0), (32.0, 128.0)];
+
+        let patches = diff(&old, &new);
+        assert_eq!(patches.len(), 1, "got {patches:?}");
+        match &patches[0] {
+            Patch::UpdateEntityNodes { id, nodes } => {
+                assert_eq!(*id, EntityId::new(7));
+                assert_eq!(nodes, &new.rooms[0].entities[0].nodes);
+            }
+            other => panic!("expected UpdateEntityNodes, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unchanged_populated_v4_data_has_an_empty_diff() {
+        let mut original = entity(7, "wire", 8.0, 16.0);
+        original.nodes = vec![(8.0, 80.0)];
+        let mut populated_room = room("r1", vec![original]);
+        populated_room.camera_offset_x = 2.0;
+        populated_room.camera_offset_y = -1.0;
+        populated_room.disable_down_transition = true;
+        populated_room.triggers = vec![TriggerData {
+            kind: "cameraTargetTrigger".into(),
+            x: 0.0,
+            y: 0.0,
+            width: 32.0,
+            height: 32.0,
+            properties: Default::default(),
+            nodes: vec![(16.0, 24.0)],
+        }];
+        let mut old = doc(vec![populated_room]);
+        let mut backdrop = Backdrop::new("parallax");
+        backdrop.fade_in = true;
+        backdrop.fade_x = vec![FadeSegment {
+            pos_from: -160.0,
+            pos_to: 0.0,
+            from: 0.0,
+            to: 1.0,
+        }];
+        old.style.backgrounds.push(backdrop);
+
+        assert!(diff(&old, &old.clone()).is_empty());
     }
 
     /// The patch sequence must be deterministic: diffing the same input repeatedly gives identical results.

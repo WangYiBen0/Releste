@@ -22,36 +22,37 @@ The rewrite is finished when all of the following hold:
 
 ## Baseline (honest assessment)
 
-Updated 2026-10-09 after verifying against the tree, not from memory. Every row
-below was re-measured: `cargo build --workspace` clean, `cargo test --workspace`
-**254 passed / 0 failed**, `cargo run --bin releste -- --headless --frames 600`
-exits 0, and `nix develop --command cargo test --workspace --features
-releste-script/lua,releste-input/gamepad` gives **268 passed / 0 failed**.
+Updated 2026-11-30 against the current tree. Test totals are deliberately not
+duplicated here: use the workspace and flake gates as the machine-readable
+source instead of letting this document drift.
 
-The engine's parts exist and are well-tested, and the keystone binary now exists
-and runs. What is missing is *gameplay*: the vanilla feel of Phase 4.
+The engine now has a playable vanilla-derived player slice, but it is not a
+complete Celeste implementation. The exact movement, transition, camera and
+rendering limits are maintained in `docs/player-parity.md`. Cross-system behavior
+must still be checked directly against `references/Celeste.exe.cs.d`; absence
+from that document is not a parity guarantee.
 
 | Area | State | Evidence |
 |---|---|---|
-| 14-crate workspace + tools | [x] | `unit-tests` 254, full-feature 268, `nix flake check` green |
-| Math / kernel / world / map / reload | [x] | fixed-point `Fx`, blake3 stable IDs, patch + rollback verified |
-| Content pipeline | [~] | 22 atlases / 27 maps / 10 dialogs converted; packed `.data` pages decoded to PNG; **per-sprite `PackerNoAtlas` pages still need a multi-page packer + per-sprite runtime binding** |
-| Audio backend | [~] | mixer/bus layer pure-Rust and parity-tested; **kira default backend not implemented yet (Phase 7)**. FMOD currently plays real banks via `libfmodstudio.so.10` (527 events) but is being demoted to an optional plugin - see `docs/audio-de-fmod.md` |
-| Rendering | [x] | `releste-render` consumed by `crates/game`; per-group textures, UV lookup, nearest sampling, autotiled tiles |
-| **Playable game binary** | [~] | **`releste` bin exists and boots a real room** (`crates/game`); vanilla gameplay (dash / wall-jump / climb / entities) still absent |
+| 14-crate workspace + tools | [x] | shared Rust stack and reproducible Cargo/Nix checks |
+| Math / kernel / world / map / reload | [x] | fixed-point `Fx`, blake3 stable IDs, patch + rollback tests |
+| Content pipeline | [~] | packed `.data` pages decode to PNG; **per-sprite `PackerNoAtlas` pages still need a multi-page packer + per-sprite runtime binding** |
+| Audio backend | [~] | mixer/bus layer is pure Rust and tested; **kira default backend is not implemented yet (Phase 7)**. Native FMOD Studio support remains in the core until that migration lands - see `docs/audio-de-fmod.md` |
+| Rendering | [x] | `releste-render` is consumed by `crates/game`; per-group textures, UV lookup, nearest sampling, autotiled tiles |
+| **Playable game binary** | [~] | `releste` boots real rooms and implements Normal/Climb/Dash movement, transitions, camera triggers and a backdrop subset; broad entity and gameplay coverage remains open |
 | **Windowed main loop** | [x] | winit `ApplicationHandler` + `FIXED_DT` accumulator + interpolation, FPS/room title, `Esc` pause, graceful shutdown |
 | **Plugin system** | [~] | `.so` path works end to end: `plugin.toml` scan -> `#[repr(C)]` vtable -> `Fiber` states -> frame-boundary unload -> LIFO `Scope::effect`. **`.wasm` (the primary format, 3.2) is not implemented**; `plugins/` is not yet watched for hot-plug |
 | **Entity factory registry** | [~] | `Registry::register_kind` + `kind_id_for` exist and resolve `.map` kinds; host-side wiring of gameplay factories is Phase 4 |
-| **Shipped directory layout** | [~] | `plugins/` exists and is scanned; `Paths` already resolves `maps/<ns>/` and `resources/<ns>/atlas` with fallbacks; no `libs/` yet, assets still land in flat `assets/` |
-| **Logging** | [~] | `crates/game/src/logging.rs` implements Appendix A (right-aligned tags, `module>` in bright grey, continuation indent, `NO_COLOR`/non-TTY, `FATAL` panic hook); the other 3 bins still use default `fmt()` |
+| **Shipped directory layout** | [~] | `Paths` resolves `plugins/`, `maps/<ns>/` and `resources/<ns>/` with legacy fallbacks; the pipeline emits either namespaced or flat output, and optional native libraries remain user-provided |
+| **Logging** | [x] | `crates/kernel/src/log.rs` implements Appendix A and is used by all five binaries; exact-output tests cover tags, continuation lines, ANSI and timestamps |
 | **CLI** | [~] | `releste` has `--root/--no-plugins/--headless/--frames/-v/--log/--no-color` and Appendix B error handling; the `play/edit/serve/convert` tree is still Phase 4 |
 | **`cargo r`** | [~] | `default-members = ["crates/game"]` makes bare `cargo run` launch the game; `.cargo/config.toml` adds the `r` alias |
-| **`nix run`** | [~] | `apps.<system>.default` + `meta.mainProgram` exist and point at the same `releste` bin; runtime assets (`assets/`) still have to be provided next to it (`libfmod.so` only if the optional FMOD plugin is used, Phase 7) |
-| 13 TODOs | [~] 1/6 | see [Phase 6](#phase-6--leftovers-from-agentsmd-13-) |
+| **`nix run`** | [~] | `apps.<system>.default` + `meta.mainProgram` point at the same `releste` bin; a store binary still needs a populated runtime root containing generated maps/resources and any optional native libraries |
+| AGENTS.md 13 TODOs | [~] | 13.1 is partially done; see [Phase 6](#phase-6--leftovers-from-agentsmd-13-) |
 
-**Biggest structural gap:** the crates are now linked together and the game
-boots, but nothing in it is *vanilla Celeste* yet - Phase 4 is the keystone from
-here.
+**Biggest remaining gap:** breadth and integration, not the absence of basic
+player movement. Entity coverage, script wiring, the open-source audio backend
+and Wasm plugins remain incomplete.
 
 ---
 
@@ -59,7 +60,7 @@ here.
 
 Everything after this phase is easier to debug, so it goes first.
 
-### 1.1 Custom log formatter [~]
+### 1.1 Custom log formatter [x]
 
 Replace the default `tracing_subscriber::fmt()` with a layer implementing [Appendix A](#appendix-a--log-format-spec).
 
@@ -71,12 +72,10 @@ Replace the default `tracing_subscriber::fmt()` with a layer implementing [Appen
 
 Deliverable: a `releste-log` module (or `crates/kernel/src/log.rs`) plus a snapshot test asserting the exact bytes of each level and a multi-line message.
 
-**Done:** the layer lives in [`crates/game/src/logging.rs`](crates/game/src/logging.rs)
-(`AppendixA` event formatter + `print_fatal` panic hook), wired into `releste`.
-It is still game-only, so the remaining work is lifting it into a shared crate
-(or `crates/kernel/src/log.rs`) and giving the other three bins
-(`releste-editor`, `releste-net-server`, `releste-content-pipeline`) the same formatter - and adding the
-byte-exact snapshot test the deliverable asks for.
+**Done:** the shared layer lives in [`crates/kernel/src/log.rs`](crates/kernel/src/log.rs)
+and is wired into `releste`, `releste-editor`, `releste-net-server`,
+`releste-content-pipeline` and `smh2releste`. Exact-output unit tests cover the
+Appendix A layout, multi-line indentation, ANSI styling and timestamp modes.
 
 ### 1.2 Purge raw output [~]
 
@@ -87,16 +86,12 @@ Convert all `println!`/`eprintln!` in `crates/` and `tools/` to the structured l
 
 Acceptance: `grep -rn 'println!\|eprintln!' crates/` returns only documented, user-facing call sites.
 
-**Current census (58 hits, all accounted for):** 22 are CLI/user-facing output
-(`tools/content-pipeline/src/main.rs` 19, `crates/editor/src/main.rs` 3),
-14 are the FMOD `build.rs` probe report (a build script has no `tracing`
-subscriber), 18 sit inside `#[cfg(test)]` modules printing fixture diagnostics
-(`fmod_studio.rs`, `fmod_backend.rs`, `data.rs`, `tilesets.rs`, `engine.rs`,
-`autotiler.rs`), and 2 are the `--log` parse failure that exists precisely
-because the subscriber is not up yet. **No library prints on its non-test
-path.** What is left: document that census in-place, and add the two missing
-user-facing reports (`convert` progress tally, `verify` summary - Appendix B
-rule 4).
+**Audit rule:** raw output is allowed only for documented user-facing CLI
+reports, build scripts, tests and errors emitted before a subscriber exists.
+Any other production call site needs an inline justification. Regenerate the
+call-site census when changing those commands instead of recording a brittle
+total here; keep this phase open until the acceptance grep contains only those
+documented cases.
 
 ### 1.3 Unified CLI [~]
 
@@ -116,12 +111,11 @@ One clap command tree shared by all binaries - see [Appendix B](#appendix-b--cli
 
 Acceptance: from a fresh clone, `nix run .` and `cargo r` both open the game window. Document both in `README.md`.
 
-**Still open for the acceptance line:** the nix store build ships the binary
-only - `plugins/`, `assets/` and `libfmod.so` are gitignored by design
-(Appendix C rule 6), so `nix run .` from a fresh clone opens a window with no
-rooms until you point `--root` at a populated tree - which is why the verified
-invocation above passes `--root`. The final README documentation still has to
-spell that out, and a check should assert the two entry points cannot drift.
+**Runtime-root caveat:** the nix store build ships the binary only. Generated
+`maps/` and `resources/`, plus optional `libs/`, stay outside Git by design
+(Appendix C rule 6), so `nix run .` from a fresh clone needs `--root` pointing
+at a populated tree. README.md documents conversion and `--root`; a check
+should still assert that the Cargo and Nix entry points cannot drift.
 
 ---
 
@@ -140,15 +134,16 @@ releste-input   <- 1kHz sampling, virtual buttons
 releste-world   <- simulation
 releste-map     <- load .map
 releste-reload  <- FileWatcher + Patch apply
-releste-render  <- wgpu (currently a leaf - first real consumer)
-releste-audio   <- kira (default) / FMOD plugin / NullBackend
+releste-render  <- wgpu
+releste-audio   <- target: kira (default) / FMOD plugin / NullBackend
 releste-script  <- CutsceneBridge
 ```
 
-`crates/game` exists with `main` / `app` / `service` / `session` / `player` /
-`paths` / `sprites` / `logging`. It consumes `releste-kernel`, `releste-math`,
-`releste-map`, `releste-reload`, `releste-render` and `releste-plugin-host`;
-`releste-input`, `releste-audio` and `releste-script` are wired in Phase 4.
+`crates/game` contains `main` / `app` / `service` / `session` / `player` /
+`paths` / `sprites`. It consumes `releste-kernel`, `releste-math`,
+`releste-map`, `releste-reload`, `releste-render`, `releste-audio` and
+`releste-plugin-host`; `releste-input` and `releste-script` remain Phase 4
+integration work.
 
 ### 2.2 Windowed loop [~]
 
@@ -337,7 +332,7 @@ Acceptance: **playable from Area 1 start to a C-side completion**, no editor nee
 
 ### 5.2 MSAA / visual parity (AGENTS.md 13.6) [~]
 
-- `render/gpu.rs` already has `msaa_samples` but hardcodes `multisampled: false` at line 233 - wire it through the pipeline.
+- `crates/render/src/gpu.rs` has `msaa_samples` but hardcodes `multisampled: false` in the render-pipeline descriptor - wire it through the pipeline.
 - Note the existing comment: MSAA smears pixel art. Evaluate MSAA **and** integer-scaling/letterboxing before committing; parity may mean *no* MSAA plus correct upscale.
 - `GpuRendererConfig` defaults `msaa_samples: 1` (MSAA off) and the nearest
   sampler is already in place; the open question is the integer-scale /
@@ -354,7 +349,7 @@ Acceptance: **playable from Area 1 start to a C-side completion**, no editor nee
 
 ## Phase 6 - Leftovers from AGENTS.md 13 [~]
 
-1/6 done (13.1 is effectively resolved - see Phase 5.1).
+13.1 is partially done (packed pages only); 13.2-13.7 remain open.
 
 | # | Item | Phase | State |
 |---|---|---|---|
@@ -364,6 +359,7 @@ Acceptance: **playable from Area 1 start to a C-side completion**, no editor nee
 | 13.4 | Server heartbeat and timeout | 6.2 | [ ] |
 | 13.5 | Editor schema panel perf on large rooms | 6.3 | [ ] |
 | 13.6 | MSAA / visual parity | 5.2 | [~] nearest + MSAA off default; letterbox path open |
+| 13.7 | CelesteTAS / ExtendedVariantMode / desk-madeline tooling parity | deferred | [ ] requires data-driven player + rebinding UI |
 
 - **6.1 Hot-reload Lua** - reload only the changed chunk, preserve `PendingCommands` and bridge state.
 - **6.2 Multiplayer hardening** - application-level heartbeat (laminar's `SocketEvent::Timeout` is transport-only), reconnect, and carry-state cleanup when a peer drops.
@@ -588,13 +584,13 @@ The manifest is **data, not code** (4.2 applies to plugins too) - it can be read
 3. **`plugins/` may be empty.** The host boots, warns, and runs (see Phase 3.6).
 4. **Executable-relative resolution.** Derive the root from `std::env::current_exe()` so a relocated install keeps working. Ship a `--root <path>` override for packagers.
 5. **`plugins/` and `resources/` are content-addressed at runtime**, not compiled in - that is what makes them hot-pluggable.
-6. **Git ships none of it.** `.gitignore` already excludes `assets/`, `*.so`, `libfmod*`; extend it to `resources/`, `libs/` and any generated `plugins/**/*.so`. What stays in VCS: your authored `maps/<namespace>/*.map`, the `plugin.toml` manifests, and the plugin *sources*.
+6. **Generated and proprietary content stays out of Git.** `.gitignore` excludes `assets/`, `resources/`, `libs/`, generated `maps/Gameplay/`, legacy root maps and shared-library artifacts. Authored maps in other namespaces, `plugin.toml` manifests and plugin *sources* may stay in VCS.
 7. **A manifest is readable without loading anything** (see above) - `--inspect-plugins` and lazy-loading decisions are made from `plugin.toml` alone, before any wasm instantiation or `dlopen`. A manifest that requires executing code to be understood is a design failure.
 8. **Unknown `abi` or malformed manifest -> skip that plugin with a `[WARN]`, never abort the scan.** One broken plugin must not hide the other N.
 
-### Migration from the current tree
+### Legacy layout migration
 
-| Today | Target |
+| Legacy | Current/target |
 |---|---|
 | `assets/` (flat) | `resources/<namespace>/` |
 | `assets/maps/*.map` | `maps/<namespace>/*.map` |
@@ -602,7 +598,7 @@ The manifest is **data, not code** (4.2 applies to plugins too) - it can be read
 | FMOD lib on `$LD_LIBRARY_PATH` | only the optional `audio-fmod` plugin reads it; core never links FMOD (Phase 7) |
 | *(no plugins)* | `plugins/` |
 
-`releste-content-pipeline` gains `--resources-root` and `--namespace` flags so its output lands directly in the target layout - this is a Phase 1 CLI change, not a late migration (cheaper to do before content accumulates).
+`releste-content-pipeline` provides `--resources-root` and `--namespace` flags so its output lands directly in the namespaced layout. Legacy flat output remains available explicitly for compatibility.
 
 ---
 

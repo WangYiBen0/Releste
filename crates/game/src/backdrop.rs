@@ -101,15 +101,17 @@ impl Snow {
         }
     }
 
-    /// Palette colour for a flake, already multiplied by the fade (premultiplied alpha).
-    fn colour(&self, index: usize) -> [f32; 4] {
+    /// Palette colour for a flake, multiplied by `visibleFade * linearFade`.
+    fn colour(&self, index: usize, linear_fade: f32) -> [f32; 4] {
         let palette = if self.foreground {
             &FOREGROUND_COLORS
         } else {
             &BACKGROUND_COLORS
         };
         let base = palette[index % palette.len()];
-        let fade = self.visible_fade.to_f32();
+        // references/Celeste.exe.cs.d/Celeste/Snow.cs:84-87 `blendedColors[i] = colors[i] * (Alpha * visibleFade * linearFade);`
+        // `Alpha` is the vanilla default 1; horizontal faders supply `linearFade`.
+        let fade = self.visible_fade.to_f32() * linear_fade;
         [
             base[0] * fade,
             base[1] * fade,
@@ -122,6 +124,12 @@ impl Snow {
     #[cfg(test)]
     pub(crate) fn first_x(&self) -> Fx {
         self.particles[0].x
+    }
+
+    /// The current `visibleFade` (test hook: proves which visibility source drives it).
+    #[cfg(test)]
+    pub(crate) fn visible_fade(&self) -> Fx {
+        self.visible_fade
     }
 
     /// Whether this is the foreground variant.
@@ -138,8 +146,10 @@ impl Snow {
         atlas_id: u32,
         uv: ((f32, f32), (f32, f32)),
         layer: i32,
+        linear_fade: f32,
     ) {
-        if self.visible_fade <= Fx::zero() {
+        // references/Celeste.exe.cs.d/Celeste/Snow.cs:82 `if (!(Alpha <= 0f) && !(visibleFade <= 0f) && !(linearFade <= 0f))`
+        if self.visible_fade <= Fx::zero() || linear_fade <= 0.0 {
             return;
         }
         for p in &self.particles {
@@ -151,7 +161,7 @@ impl Snow {
             out.push(
                 SpriteDraw::new(atlas_id, Vec2::from_f32s(x, y), Vec2::ONE, uv)
                     .with_layer(layer)
-                    .with_color(self.colour(p.colour))
+                    .with_color(self.colour(p.colour, linear_fade))
                     // The camera is already subtracted above, matching vanilla's
                     // `BackdropRenderer.Matrix = Identity`.
                     .with_screen(true),
@@ -210,9 +220,10 @@ impl Effect {
         atlas_id: u32,
         uv: ((f32, f32), (f32, f32)),
         layer: i32,
+        linear_fade: f32,
     ) {
         match self {
-            Self::Snow(snow) => snow.push_draws(out, camera, atlas_id, uv, layer),
+            Self::Snow(snow) => snow.push_draws(out, camera, atlas_id, uv, layer, linear_fade),
         }
     }
 }
@@ -279,7 +290,7 @@ mod tests {
 
     fn draws(snow: &Snow) -> Vec<SpriteDraw> {
         let mut out = Vec::new();
-        snow.push_draws(&mut out, (0.0, 0.0), 1, UV, Layer::Background.value());
+        snow.push_draws(&mut out, (0.0, 0.0), 1, UV, Layer::Background.value(), 1.0);
         out
     }
 
@@ -355,7 +366,14 @@ mod tests {
         let snow = Snow::new(false, 9);
         let at_origin = draws(&snow);
         let mut shifted = Vec::new();
-        snow.push_draws(&mut shifted, (320.0, 0.0), 1, UV, Layer::Background.value());
+        snow.push_draws(
+            &mut shifted,
+            (320.0, 0.0),
+            1,
+            UV,
+            Layer::Background.value(),
+            1.0,
+        );
         assert_eq!(at_origin.len(), shifted.len(), "same flake count");
         for draw in &shifted {
             let (x, _) = draw.position.to_f32s();
@@ -384,6 +402,29 @@ mod tests {
         }
         assert_eq!(snow.visible_fade, Fx::one());
         assert_eq!(draws(&snow).len(), PARTICLES);
+    }
+
+    #[test]
+    fn horizontal_fade_scales_and_rejects_snow() {
+        let snow = Snow::new(true, 1);
+        let mut half = Vec::new();
+        snow.push_draws(&mut half, (0.0, 0.0), 1, UV, Layer::Background.value(), 0.5);
+        assert_eq!(half.len(), PARTICLES);
+        for draw in half {
+            // references/Celeste.exe.cs.d/Celeste/Snow.cs:86 `colors[i] * (Alpha * visibleFade * linearFade)`
+            assert_eq!(draw.color[3], 0.5);
+        }
+
+        let mut hidden = Vec::new();
+        snow.push_draws(
+            &mut hidden,
+            (0.0, 0.0),
+            1,
+            UV,
+            Layer::Background.value(),
+            0.0,
+        );
+        assert!(hidden.is_empty(), "linearFade=0 must reject the draw");
     }
 
     #[test]

@@ -196,6 +196,11 @@ impl Paths {
     pub fn bg_tilesets(&self) -> PathBuf {
         self.atlas.join("bg_tilesets.toml")
     }
+
+    /// Animated tile overlay definitions from `Graphics/AnimatedTiles.xml`.
+    pub fn animated_tiles(&self) -> PathBuf {
+        self.atlas.join("animated_tiles.toml")
+    }
 }
 
 fn looks_like_root(dir: &Path) -> bool {

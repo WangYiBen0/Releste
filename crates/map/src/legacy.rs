@@ -10,7 +10,9 @@
 //! Currently holding:
 //! - [`v1`] -- the version before `nodes` / `style` / decals / decoration layers were introduced;
 //! - [`v2`] -- the version before backdrop room filtering (`only` / `exclude`) and transition visibility
-//!   (`instantIn` / `instantOut`) were introduced.
+//!   (`instantIn` / `instantOut`) were introduced;
+//! - [`v3`] -- the version before the room camera offset (`cameraOffsetX` / `cameraOffsetY`),
+//!   `disableDownTransition` and trigger nodes were introduced.
 
 use serde::{Deserialize, Serialize};
 
@@ -136,7 +138,8 @@ pub mod v1 {
 ///
 /// v2 -> v3 only appended four fields at the end of [`v2::Backdrop`] (room filtering + transition
 /// visibility); every other structure is byte for byte identical -- so we directly **alias and reuse**
-/// `crate::format`'s types; an alias is isomorphic and introduces no layout drift.
+/// the frozen [`v3`] room/trigger and `crate::format`'s remaining types; an alias is isomorphic and
+/// introduces no layout drift.
 pub mod v2 {
     use super::*;
 
@@ -145,10 +148,13 @@ pub mod v2 {
     pub type RectDef = crate::format::RectDef;
     pub type Tileset = crate::format::Tileset;
     pub type Decal = crate::format::Decal;
-    pub type TriggerData = crate::format::TriggerData;
+    /// v2 triggers are byte-identical to v3's (v4 appended `nodes`, v3 did not).
+    pub type TriggerData = super::v3::TriggerData;
     pub type SyncRule = crate::format::SyncRule;
     pub type SyncMode = crate::format::SyncMode;
-    pub type Room = crate::format::Room;
+    /// v2 rooms are byte-identical to v3's (v4 appended the camera offset and
+    /// `disable_down_transition`).
+    pub type Room = super::v3::Room;
 
     /// On-disk format with the version header.
     #[derive(Debug, Serialize, Deserialize)]
@@ -216,6 +222,134 @@ pub mod v2 {
         pub wind: f32,
         #[serde(default)]
         pub blend: String,
+    }
+}
+
+/// The on-disk structure when `MAP_VERSION == 3` (used only to decode old files).
+///
+/// v3 -> v4 appended `camera_offset_x` / `camera_offset_y` / `disable_down_transition` at the end of
+/// [`v3::Room`] and `nodes` at the end of [`v3::TriggerData`]; those two structs are therefore frozen
+/// here, while every other type is byte for byte identical to `crate::format` and is aliased.
+pub mod v3 {
+    use super::*;
+
+    pub use releste_world::EntityData;
+    pub type RectDef = crate::format::RectDef;
+    pub type Tileset = crate::format::Tileset;
+    pub type Decal = crate::format::Decal;
+    pub type SyncRule = crate::format::SyncRule;
+    pub type SyncMode = crate::format::SyncMode;
+    /// v3 backdrops are byte-identical to v4's minus three appended fade fields
+    /// (`fade_in`, `fade_x`, `fade_y`), so they need their own frozen copy.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Backdrop {
+        pub kind: String,
+        #[serde(default)]
+        pub texture: String,
+        #[serde(default)]
+        pub atlas: String,
+        #[serde(default)]
+        pub x: f32,
+        #[serde(default)]
+        pub y: f32,
+        #[serde(default)]
+        pub scroll_x: f32,
+        #[serde(default)]
+        pub scroll_y: f32,
+        #[serde(default)]
+        pub speed_x: f32,
+        #[serde(default)]
+        pub speed_y: f32,
+        #[serde(default)]
+        pub color: [u8; 4],
+        #[serde(default)]
+        pub loop_x: bool,
+        #[serde(default)]
+        pub loop_y: bool,
+        #[serde(default)]
+        pub flip_x: bool,
+        #[serde(default)]
+        pub flip_y: bool,
+        #[serde(default)]
+        pub wind: f32,
+        #[serde(default)]
+        pub blend: String,
+        #[serde(default)]
+        pub only_in: Vec<String>,
+        #[serde(default)]
+        pub exclude_from: Vec<String>,
+        #[serde(default = "crate::format::default_true_for_serde")]
+        pub instant_in: bool,
+        #[serde(default)]
+        pub instant_out: bool,
+    }
+
+    /// The v3 style (same as v4, only the backdrop type differs).
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct MapStyle {
+        #[serde(default)]
+        pub background_color: [u8; 3],
+        #[serde(default)]
+        pub backgrounds: Vec<Backdrop>,
+        #[serde(default)]
+        pub foregrounds: Vec<Backdrop>,
+    }
+
+    /// On-disk format with the version header.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct MapDisk {
+        pub magic: [u8; 8],
+        pub version: u32,
+        pub document: MapDocument,
+    }
+
+    /// The v3 map document.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct MapDocument {
+        pub area: String,
+        pub rooms: Vec<Room>,
+        #[serde(default)]
+        pub sync_rules: Vec<SyncRule>,
+        #[serde(default)]
+        pub style: MapStyle,
+    }
+
+    /// The v3 room: the complete field sequence before the three fields appended in v4.
+    ///
+    /// The field order corresponds one-to-one to `crates/map/src/format.rs` at v3; must not be adjusted.
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Room {
+        pub name: String,
+        pub bounds: RectDef,
+        pub tiles: Tileset,
+        #[serde(default)]
+        pub bg: Tileset,
+        #[serde(default)]
+        pub entities: Vec<EntityData>,
+        #[serde(default)]
+        pub triggers: Vec<TriggerData>,
+        #[serde(default)]
+        pub script: Option<std::path::PathBuf>,
+        #[serde(default)]
+        pub bg_decals: Vec<Decal>,
+        #[serde(default)]
+        pub fg_decals: Vec<Decal>,
+        #[serde(default)]
+        pub bg_scenery: Tileset,
+        #[serde(default)]
+        pub fg_scenery: Tileset,
+    }
+
+    /// The v3 trigger: the field sequence before `nodes` was appended in v4.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct TriggerData {
+        pub kind: String,
+        pub x: f32,
+        pub y: f32,
+        pub width: f32,
+        pub height: f32,
+        #[serde(default)]
+        pub properties: std::collections::BTreeMap<String, String>,
     }
 }
 
@@ -289,9 +423,9 @@ pub fn migrate_v1_to_v2(doc: v1::MapDocument) -> v2::MapDocument {
         rooms: doc
             .rooms
             .into_iter()
-            .map(|room| crate::format::Room {
+            .map(|room| v3::Room {
                 name: room.name,
-                bounds: crate::format::RectDef {
+                bounds: v3::RectDef {
                     x: room.bounds.x,
                     y: room.bounds.y,
                     w: room.bounds.w,
@@ -303,7 +437,7 @@ pub fn migrate_v1_to_v2(doc: v1::MapDocument) -> v2::MapDocument {
                 triggers: room
                     .triggers
                     .into_iter()
-                    .map(|t| crate::format::TriggerData {
+                    .map(|t| v3::TriggerData {
                         kind: t.kind,
                         x: t.x,
                         y: t.y,
@@ -315,8 +449,8 @@ pub fn migrate_v1_to_v2(doc: v1::MapDocument) -> v2::MapDocument {
                 script: room.script,
                 bg_decals: Vec::new(),
                 fg_decals: Vec::new(),
-                bg_scenery: crate::format::Tileset::default(),
-                fg_scenery: crate::format::Tileset::default(),
+                bg_scenery: v3::Tileset::default(),
+                fg_scenery: v3::Tileset::default(),
             })
             .collect(),
         sync_rules: doc
@@ -332,16 +466,16 @@ pub fn migrate_v1_to_v2(doc: v1::MapDocument) -> v2::MapDocument {
     }
 }
 
-/// Migrate a v2 document to the current version (v3).
+/// Migrate a v2 document to v3 (frozen form).
 ///
 /// v3 only appended room filtering and transition visibility to backdrop. Old files have no such
 /// expressiveness, so they all take "unset": `only_in` / `exclude_from` empty (visible in all rooms),
 /// `instant_in` takes the vanilla default `true` and `instant_out` the default `false`
 /// (the field initialization at `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:77-84`) -- the migrated rendering is
 /// pixel-identical to the v2 interpreter.
-pub fn migrate_v2_to_v3(doc: v2::MapDocument) -> crate::format::MapDocument {
-    fn backdrop(bd: v2::Backdrop) -> crate::format::Backdrop {
-        crate::format::Backdrop {
+pub fn migrate_v2_to_v3(doc: v2::MapDocument) -> v3::MapDocument {
+    fn backdrop(bd: v2::Backdrop) -> v3::Backdrop {
+        v3::Backdrop {
             kind: bd.kind,
             texture: bd.texture,
             atlas: bd.atlas,
@@ -364,15 +498,100 @@ pub fn migrate_v2_to_v3(doc: v2::MapDocument) -> crate::format::MapDocument {
             instant_out: false,
         }
     }
-    crate::format::MapDocument {
+    v3::MapDocument {
         area: doc.area,
         rooms: doc.rooms,
+        sync_rules: doc.sync_rules,
+        style: v3::MapStyle {
+            background_color: doc.style.background_color,
+            backgrounds: doc.style.backgrounds.into_iter().map(backdrop).collect(),
+            foregrounds: doc.style.foregrounds.into_iter().map(backdrop).collect(),
+        },
+    }
+}
+
+/// Migrate a v3 document to the current version (v4).
+///
+/// v4 only appended the room camera offset, `disableDownTransition` and trigger nodes. Old files have no such
+/// expressiveness, so they take the neutral value: zero camera offset (vanilla multiplies it by `(48, 32)`,
+/// `references/Celeste.exe.cs.d/Celeste/Level.cs:437-439`, so zero means "no offset"), down transitions allowed
+/// and no trigger nodes -- the migrated document behaves exactly like the v3 interpreter.
+pub fn migrate_v3_to_v4(doc: v3::MapDocument) -> crate::format::MapDocument {
+    fn backdrop(bd: v3::Backdrop) -> crate::format::Backdrop {
+        crate::format::Backdrop {
+            kind: bd.kind,
+            texture: bd.texture,
+            atlas: bd.atlas,
+            x: bd.x,
+            y: bd.y,
+            scroll_x: bd.scroll_x,
+            scroll_y: bd.scroll_y,
+            speed_x: bd.speed_x,
+            speed_y: bd.speed_y,
+            color: bd.color,
+            loop_x: bd.loop_x,
+            loop_y: bd.loop_y,
+            flip_x: bd.flip_x,
+            flip_y: bd.flip_y,
+            wind: bd.wind,
+            blend: bd.blend,
+            only_in: bd.only_in,
+            exclude_from: bd.exclude_from,
+            instant_in: bd.instant_in,
+            instant_out: bd.instant_out,
+            // Appended in v4: a v3 file cannot express fading or flag gating.
+            // `fadeIn=false` is vanilla's default (`references/Celeste.exe.cs.d/Celeste/MapData.cs:376`), no fade
+            // bands means no extra alpha (`references/Celeste.exe.cs.d/Celeste/Backdrop.cs:47-54`), and no flag means
+            // ungated (`references/Celeste.exe.cs.d/Celeste/Backdrop.cs:110-125`).
+            fade_in: false,
+            fade_x: Vec::new(),
+            fade_y: Vec::new(),
+        }
+    }
+    crate::format::MapDocument {
+        area: doc.area,
+        rooms: doc.rooms.into_iter().map(room).collect(),
         sync_rules: doc.sync_rules,
         style: crate::format::MapStyle {
             background_color: doc.style.background_color,
             backgrounds: doc.style.backgrounds.into_iter().map(backdrop).collect(),
             foregrounds: doc.style.foregrounds.into_iter().map(backdrop).collect(),
         },
+    }
+}
+
+/// One frozen v3 room -> the current room: the three v4 fields take their neutral value.
+fn room(room: v3::Room) -> crate::format::Room {
+    crate::format::Room {
+        name: room.name,
+        bounds: room.bounds,
+        tiles: room.tiles,
+        bg: room.bg,
+        entities: room.entities,
+        triggers: room
+            .triggers
+            .into_iter()
+            .map(|t| crate::format::TriggerData {
+                kind: t.kind,
+                x: t.x,
+                y: t.y,
+                width: t.width,
+                height: t.height,
+                properties: t.properties,
+                // Trigger nodes only exist from v4 on.
+                nodes: Vec::new(),
+            })
+            .collect(),
+        script: room.script,
+        bg_decals: room.bg_decals,
+        fg_decals: room.fg_decals,
+        bg_scenery: room.bg_scenery,
+        fg_scenery: room.fg_scenery,
+        // `references/Celeste.exe.cs.d/Celeste/Level.cs:437-439` multiplies the pair by (48, 32): zero is "no offset".
+        camera_offset_x: 0.0,
+        camera_offset_y: 0.0,
+        // `references/Celeste.exe.cs.d/Celeste/LevelData.cs:203` defaults to false.
+        disable_down_transition: false,
     }
 }
 
@@ -388,14 +607,23 @@ pub fn migrate(version: u32, bytes: &[u8]) -> Result<crate::format::MapDocument,
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v2_to_v3(migrate_v1_to_v2(disk.document)))
+            Ok(migrate_v3_to_v4(migrate_v2_to_v3(migrate_v1_to_v2(
+                disk.document,
+            ))))
         }
         2 => {
             let disk: v2::MapDisk = bincode::deserialize(bytes).map_err(crate::MapError::Parse)?;
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v2_to_v3(disk.document))
+            Ok(migrate_v3_to_v4(migrate_v2_to_v3(disk.document)))
+        }
+        3 => {
+            let disk: v3::MapDisk = bincode::deserialize(bytes).map_err(crate::MapError::Parse)?;
+            if disk.magic != *crate::format::MAP_MAGIC {
+                return Err(crate::MapError::InvalidMagic);
+            }
+            Ok(migrate_v3_to_v4(disk.document))
         }
         v => Err(crate::MapError::UnsupportedVersion { found: v }),
     }
@@ -510,6 +738,82 @@ pub mod fixtures {
         bincode::serialize(&disk).expect("fixture must serialize")
     }
 
+    /// Current room -> its frozen v3 form: drop the three fields v4 appended to `Room` / `TriggerData`.
+    fn frozen_room(r: &crate::format::Room) -> v3::Room {
+        v3::Room {
+            name: r.name.clone(),
+            bounds: r.bounds,
+            tiles: r.tiles.clone(),
+            bg: r.bg.clone(),
+            entities: r.entities.clone(),
+            triggers: r
+                .triggers
+                .iter()
+                .map(|t| v3::TriggerData {
+                    kind: t.kind.clone(),
+                    x: t.x,
+                    y: t.y,
+                    width: t.width,
+                    height: t.height,
+                    properties: t.properties.clone(),
+                })
+                .collect(),
+            script: r.script.clone(),
+            bg_decals: r.bg_decals.clone(),
+            fg_decals: r.fg_decals.clone(),
+            bg_scenery: r.bg_scenery.clone(),
+            fg_scenery: r.fg_scenery.clone(),
+        }
+    }
+
+    /// Drop the three room fields added in v4 from the current document to get its v3 form.
+    pub fn downgrade_to_v3(doc: &Current) -> v3::MapDocument {
+        fn backdrop(bd: &crate::format::Backdrop) -> v3::Backdrop {
+            v3::Backdrop {
+                kind: bd.kind.clone(),
+                texture: bd.texture.clone(),
+                atlas: bd.atlas.clone(),
+                x: bd.x,
+                y: bd.y,
+                scroll_x: bd.scroll_x,
+                scroll_y: bd.scroll_y,
+                speed_x: bd.speed_x,
+                speed_y: bd.speed_y,
+                color: bd.color,
+                loop_x: bd.loop_x,
+                loop_y: bd.loop_y,
+                flip_x: bd.flip_x,
+                flip_y: bd.flip_y,
+                wind: bd.wind,
+                blend: bd.blend.clone(),
+                only_in: bd.only_in.clone(),
+                exclude_from: bd.exclude_from.clone(),
+                instant_in: bd.instant_in,
+                instant_out: bd.instant_out,
+            }
+        }
+        v3::MapDocument {
+            area: doc.area.clone(),
+            rooms: doc.rooms.iter().map(frozen_room).collect(),
+            sync_rules: doc.sync_rules.clone(),
+            style: v3::MapStyle {
+                background_color: doc.style.background_color,
+                backgrounds: doc.style.backgrounds.iter().map(backdrop).collect(),
+                foregrounds: doc.style.foregrounds.iter().map(backdrop).collect(),
+            },
+        }
+    }
+
+    /// Write a v3 document to on-disk bytes (including the version header) -- the golden fixture for the v4 migration.
+    pub fn to_v3_bytes(doc: &Current) -> Vec<u8> {
+        let disk = v3::MapDisk {
+            magic: *crate::format::MAP_MAGIC,
+            version: 3,
+            document: downgrade_to_v3(doc),
+        };
+        bincode::serialize(&disk).expect("v3 fixture must serialize")
+    }
+
     /// Drop the four backdrop fields added in v3 from the current document to get its v2 form.
     pub fn downgrade_to_v2(doc: &Current) -> v2::MapDocument {
         fn backdrop(bd: &crate::format::Backdrop) -> v2::Backdrop {
@@ -534,7 +838,7 @@ pub mod fixtures {
         }
         v2::MapDocument {
             area: doc.area.clone(),
-            rooms: doc.rooms.clone(),
+            rooms: doc.rooms.iter().map(frozen_room).collect(),
             sync_rules: doc.sync_rules.clone(),
             style: v2::MapStyle {
                 background_color: doc.style.background_color,
@@ -582,8 +886,20 @@ pub mod fixtures {
             if a.bg != b.bg {
                 return Err(format!("room {} bg differ", a.name));
             }
-            if a.triggers != b.triggers {
-                return Err(format!("room {} triggers differ", a.name));
+            // Trigger `nodes` were appended in v4, so they take no part in the comparison.
+            if a.triggers.len() != b.triggers.len() {
+                return Err(format!("room {} trigger count differs", a.name));
+            }
+            for (ta, tb) in a.triggers.iter().zip(b.triggers.iter()) {
+                if ta.kind != tb.kind
+                    || ta.x != tb.x
+                    || ta.y != tb.y
+                    || ta.width != tb.width
+                    || ta.height != tb.height
+                    || ta.properties != tb.properties
+                {
+                    return Err(format!("trigger {} in room {} differs", ta.kind, a.name));
+                }
             }
             if a.script != b.script {
                 return Err(format!("room {} script differ", a.name));

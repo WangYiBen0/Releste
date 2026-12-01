@@ -33,6 +33,9 @@ pub struct MaskEntry {
     pub mask: [u8; 9],
     /// The tileset `(col, row)` choices on a match.
     pub tiles: Vec<(u32, u32)>,
+    /// Animated overlay names available on a match (vanilla `OverlapSprites`).
+    #[serde(default)]
+    pub sprites: Vec<String>,
 }
 
 /// Definition of one tileset.
@@ -60,9 +63,12 @@ impl TilesetDef {
         self.masks.iter().map(|m| m.wildcards()).sum()
     }
 
-    /// `TerrainType.Ignore` (`Autotiler.cs`): the same id always connects; a different id connects,
-    /// unless it is in ignores or is `*` (all).
-    pub fn connects(&self, other: char) -> bool {
+    /// `TerrainType.Ignore`: identical IDs connect before ignores are consulted
+    /// (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:28-39`).
+    pub fn connects(&self, center: char, other: char) -> bool {
+        if center == other {
+            return true;
+        }
         if self.ignores.contains(&'*') {
             return false;
         }
@@ -110,6 +116,52 @@ impl TilesetsDoc {
     }
 }
 
+/// One animated tile overlay from `AnimatedTiles.xml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimatedTileDef {
+    /// Overlay name referenced by a mask's `sprites` list.
+    pub name: String,
+    /// Atlas path prefix for the animation frames.
+    pub path: String,
+    /// Seconds per frame.
+    pub delay: f32,
+    /// Render offset in pixels, relative to the tile.
+    pub offset_x: f32,
+    /// Render offset in pixels, relative to the tile.
+    pub offset_y: f32,
+    /// Frame origin in pixels.
+    pub origin_x: f32,
+    /// Frame origin in pixels.
+    pub origin_y: f32,
+}
+
+/// Animated tile overlays, indexed by the names used in tileset masks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AnimatedTilesDoc {
+    /// All converted animation definitions.
+    #[serde(rename = "animation", default)]
+    pub animations: Vec<AnimatedTileDef>,
+}
+
+impl AnimatedTilesDoc {
+    /// Read from TOML (the content-pipeline output).
+    pub fn from_file(path: &Path) -> Result<Self, TilesetsError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| TilesetsError::Read(path.display().to_string(), e))?;
+        toml::from_str(&text).map_err(|source| TilesetsError::Parse {
+            path: path.display().to_string(),
+            source,
+        })
+    }
+
+    /// The animation definition for an overlay name.
+    pub fn def(&self, name: &str) -> Option<&AnimatedTileDef> {
+        self.animations
+            .iter()
+            .find(|animation| animation.name == name)
+    }
+}
+
 /// Tileset definition loading failed.
 #[derive(Debug, thiserror::Error)]
 pub enum TilesetsError {
@@ -146,6 +198,7 @@ mod tests {
         let entry = MaskEntry {
             mask: [2, 0, 2, 1, 1, 1, 2, 1, 2],
             tiles: vec![(0, 0)],
+            sprites: vec![],
         };
         // x0x-111-x1x: the top must be empty and the left/right/bottom must be solid (top-edge tile).
         let adj = [0, 0, 0, 1, 1, 1, 1, 1, 1];
@@ -163,13 +216,15 @@ mod tests {
             ignores: vec!['g'],
             ..Default::default()
         };
-        assert!(def.connects('1'));
-        assert!(!def.connects('g'));
+        assert!(def.connects('1', '1'));
+        assert!(def.connects('1', '3'));
+        assert!(!def.connects('1', 'g'));
         let all = TilesetDef {
             ignores: vec!['*'],
             ..Default::default()
         };
-        assert!(!all.connects('1'), "`*` blocks every other id");
+        assert!(all.connects('1', '1'), "same ID connects even with `*`");
+        assert!(!all.connects('1', '3'), "`*` blocks every other ID");
     }
 
     #[test]
@@ -182,6 +237,7 @@ mod tests {
                     masks: vec![MaskEntry {
                         mask: [2, 0, 2, 1, 1, 1, 2, 1, 2],
                         tiles: vec![(0, 0), (1, 0)],
+                        sprites: vec!["grass_top_a".into()],
                     }],
                     center: vec![(0, 2)],
                     padding: vec![(0, 3)],
@@ -193,5 +249,24 @@ mod tests {
         let back: TilesetsDoc = toml::from_str(&text).expect("parses back");
         assert_eq!(back, doc);
         assert_eq!(back.def('3').expect("def").path, "tilesets/snow");
+    }
+
+    #[test]
+    fn animated_tiles_toml_retains_render_parameters() {
+        let doc = AnimatedTilesDoc {
+            animations: vec![AnimatedTileDef {
+                name: "grass_top_a".into(),
+                path: "animatedTiles/grass/top_a".into(),
+                delay: 0.2,
+                offset_x: 0.0,
+                offset_y: -8.0,
+                origin_x: 4.0,
+                origin_y: 4.0,
+            }],
+        };
+        let text = toml::to_string(&doc).expect("serializes");
+        let back: AnimatedTilesDoc = toml::from_str(&text).expect("parses back");
+        assert_eq!(back, doc);
+        assert_eq!(back.def("grass_top_a").expect("animation").offset_y, -8.0);
     }
 }

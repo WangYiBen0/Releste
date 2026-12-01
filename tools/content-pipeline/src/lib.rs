@@ -9,6 +9,7 @@
 //! assets-src/                        assets/
 //!   Graphics/Atlases/    ->            atlas/*.atlas
 //!   Graphics/ForegroundTiles.xml ->    atlas/tilesets.toml
+//!   Graphics/AnimatedTiles.xml   ->    atlas/animated_tiles.toml
 //!   Maps/*.bin           ->            maps/*.map
 //!   Dialog/*.txt         ->            dialog/*.toml
 //!   Fonts/*.fnt          ->            fonts/*.font
@@ -17,6 +18,7 @@
 
 #![deny(warnings)]
 
+mod animated_tiles;
 mod atlas;
 mod data;
 mod dialog;

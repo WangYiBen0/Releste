@@ -290,6 +290,7 @@ impl Recorder {
             hair,
             player.hair_nodes(),
             crate::skin::PlayerHairSkin::VANILLA,
+            player.tired_flashing(),
         );
         // Centre the canvas on the hitbox centre so every frame is comparable, but keep
         // the two anchors distinct: `Player.Position` is the hitbox bottom centre (the feet,

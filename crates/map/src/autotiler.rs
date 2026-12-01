@@ -1,9 +1,14 @@
 //! Autotiler: turn a room's tile grid into each tile's `(col, row)` in the tileset texture.
 //!
-//! The algorithm is transcribed from vanilla Celeste `Autotiler.cs` (checked against `references/Ruleste`):
+//! The algorithm is transcribed from vanilla `references/Celeste.exe.cs.d/Celeste/Autotiler.cs`:
 //! every solid tile probes its own 3x3 neighborhood and matches the adjacency pattern against
 //! the tileset's mask list; when all nine neighbors connect it uses `center` / `padding`,
 //! otherwise it takes the first matching mask (ascending wildcard count, most specific first).
+//! A cell whose adjacency matches **no** mask gets no tile at all: vanilla's `TileHandler`
+//! returns `null` there (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`)
+//! and `Generate` leaves the cell untouched
+//! (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:252-260 `if (tiles != null)`).
+//! Such cells carry the [`NO_TILE`] sentinel.
 //!
 //! Variant selection uses a **position hash** rather than an RNG: the same tile always picks the
 //! same variant, so the picture does not jump after a hot reload (AGENTS.md 4.3), and no streaming state is needed.
@@ -26,15 +31,72 @@ pub enum Oob {
     Empty,
 }
 
+/// Sentinel coordinate meaning "this cell has no tile at all".
+///
+/// Vanilla's `TileHandler` returns `null` when no mask matches
+/// (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`), and `Generate` then
+/// leaves the cell untouched instead of drawing anything
+/// (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:252-260 `if (tiles != null)`).
+/// Every caller must skip cells carrying this coordinate.
+pub const NO_TILE: (u32, u32) = (u32::MAX, u32::MAX);
+
+/// Whether a coordinate is the "no tile" sentinel ([`NO_TILE`]).
+pub fn is_no_tile(coord: (u32, u32)) -> bool {
+    coord == NO_TILE
+}
+
+/// An animated sprite selected for a solid tile cell.
+///
+/// Vanilla chooses one entry from the matched mask's `sprites` list immediately after
+/// choosing the base texture (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:252-259).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TileOverlay {
+    /// Room-local horizontal tile coordinate.
+    pub x: u32,
+    /// Room-local vertical tile coordinate.
+    pub y: u32,
+    /// Animation name in `AnimatedTilesDoc`.
+    pub name: String,
+}
+
+/// Base tile coordinates and the animated overlays selected from the same masks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GeneratedTiles {
+    /// Row-major tileset texture coordinates, including [`NO_TILE`] sentinels.
+    pub coords: Vec<(u32, u32)>,
+    /// One overlay per matched solid cell whose mask has a non-empty `sprites` list.
+    pub overlays: Vec<TileOverlay>,
+}
+
 /// Each tile's coordinate in the tileset texture (room tiles: out-of-bounds extends).
 ///
 /// The coordinate of a blank cell is meaningless (callers do not render them); out-of-bounds cells do not exist.
+/// A non-empty cell whose adjacency matches no mask carries [`NO_TILE`].
 pub fn generate(tiles: &Tileset, defs: &TilesetsDoc) -> Vec<(u32, u32)> {
     generate_with(tiles, defs, Oob::Extend)
 }
 
 /// Configurable version of [`generate`]: `oob` selects the out-of-bounds probe behavior (see [`Oob`]).
 pub fn generate_with(tiles: &Tileset, defs: &TilesetsDoc, oob: Oob) -> Vec<(u32, u32)> {
+    generate_impl(tiles, defs, oob, None)
+}
+
+/// Generate base tiles and animated overlays for a room tile grid.
+///
+/// Overlay selection is a deterministic position hash instead of Calc.Random.Choose,
+/// matching the existing base-variant policy so a hot reload cannot change the picture.
+pub fn generate_with_overlays(tiles: &Tileset, defs: &TilesetsDoc) -> GeneratedTiles {
+    let mut overlays = Vec::new();
+    let coords = generate_impl(tiles, defs, Oob::Extend, Some(&mut overlays));
+    GeneratedTiles { coords, overlays }
+}
+
+fn generate_impl(
+    tiles: &Tileset,
+    defs: &TilesetsDoc,
+    oob: Oob,
+    mut overlays: Option<&mut Vec<TileOverlay>>,
+) -> Vec<(u32, u32)> {
     let mut out = vec![(0u32, 0u32); (tiles.width as usize) * (tiles.height as usize)];
 
     for ty in 0..tiles.height {
@@ -49,8 +111,18 @@ pub fn generate_with(tiles: &Tileset, defs: &TilesetsDoc, oob: Oob) -> Vec<(u32,
             };
 
             let adjacency = adjacency(tiles, tx, ty, def, oob);
-            let (col, row) = pick(def, adjacency, tiles, tx, ty, oob);
-            out[(ty as usize) * (tiles.width as usize) + (tx as usize)] = (col, row);
+            let picked = pick(def, adjacency, tiles, tx, ty, oob);
+            out[(ty as usize) * (tiles.width as usize) + (tx as usize)] = picked.coord;
+            if let Some(overlays) = overlays.as_mut() {
+                if picked.coord != NO_TILE && !picked.sprites.is_empty() {
+                    let index = overlay_index(tx, ty, &def.path, picked.sprites.len());
+                    overlays.push(TileOverlay {
+                        x: tx,
+                        y: ty,
+                        name: picked.sprites[index].clone(),
+                    });
+                }
+            }
         }
     }
     out
@@ -74,6 +146,7 @@ fn adjacency(tiles: &Tileset, tx: u32, ty: u32, def: &TilesetDef, oob: Oob) -> [
         (1, 1),   // BR
     ];
     let mut adjacency = [0u8; 9];
+    let center = tile_char(tiles.get(tx, ty).unwrap_or(0));
     for (i, (dx, dy)) in offsets.iter().enumerate() {
         if i == 4 {
             adjacency[i] = 1; // the center is always solid for a non-empty tile
@@ -83,6 +156,7 @@ fn adjacency(tiles: &Tileset, tx: u32, ty: u32, def: &TilesetDef, oob: Oob) -> [
             tiles,
             tx as i32 + dx,
             ty as i32 + dy,
+            center,
             def,
             oob,
         ));
@@ -95,7 +169,14 @@ fn adjacency(tiles: &Tileset, tx: u32, ty: u32, def: &TilesetDef, oob: Oob) -> [
 /// Out of bounds: `Oob::Empty` simply does not connect (the `!EdgesExtend` branch of `CheckTile`,
 /// `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:368-371`); `Oob::Extend` clamps to the edge cell and reads it (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:373-379`).
 /// An empty cell inside the grid does not connect.
-fn neighbor_connects(tiles: &Tileset, x: i32, y: i32, def: &TilesetDef, oob: Oob) -> bool {
+fn neighbor_connects(
+    tiles: &Tileset,
+    x: i32,
+    y: i32,
+    center: char,
+    def: &TilesetDef,
+    oob: Oob,
+) -> bool {
     let w = tiles.width as i32;
     let h = tiles.height as i32;
     if (x < 0 || y < 0 || x >= w || y >= h) && oob == Oob::Empty {
@@ -107,58 +188,88 @@ fn neighbor_connects(tiles: &Tileset, x: i32, y: i32, def: &TilesetDef, oob: Oob
     if value == 0 {
         return false;
     }
-    def.connects(tile_char(value))
+    def.connects(center, tile_char(value))
 }
 
 /// Pick `(col, row)`: all-connected uses center/padding, otherwise the first matching mask.
-fn pick(
-    def: &TilesetDef,
+///
+/// A cell that matches no mask yields [`NO_TILE`], exactly like vanilla's `null`
+/// (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`).
+struct PickedTile<'a> {
+    coord: (u32, u32),
+    sprites: &'a [String],
+}
+
+fn pick<'a>(
+    def: &'a TilesetDef,
     adjacency: [u8; 9],
     tiles: &Tileset,
     tx: u32,
     ty: u32,
     oob: Oob,
-) -> (u32, u32) {
+) -> PickedTile<'a> {
     let all_solid = adjacency.iter().all(|&v| v == 1);
 
-    let candidates = if all_solid {
+    let (candidates, sprites) = if all_solid {
         // 2-away probe (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:316-331`): any failure -> padding.
         let far = [(-2i32, 0i32), (2, 0), (0, -2), (0, 2)];
-        let padded = far
-            .iter()
-            .any(|&(dx, dy)| !neighbor_connects(tiles, tx as i32 + dx, ty as i32 + dy, def, oob));
-        if padded {
-            &def.padding
-        } else {
-            &def.center
-        }
+        let center = tile_char(tiles.get(tx, ty).unwrap_or(0));
+        let padded = far.iter().any(|&(dx, dy)| {
+            !neighbor_connects(tiles, tx as i32 + dx, ty as i32 + dy, center, def, oob)
+        });
+        let candidates = if padded { &def.padding } else { &def.center };
+        (candidates, &[][..])
     } else {
         // The first matching mask (already sorted ascending by wildcard count).
-        def.masks
-            .iter()
-            .find(|m| m.matches(&adjacency))
-            .map(|m| &m.tiles)
-            .unwrap_or(&def.center)
+        // No match -> no tile at all: vanilla's `TileHandler` returns `null` there
+        // (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:326-341); it does NOT fall back to
+        // the center art (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`).
+        match def.masks.iter().find(|m| m.matches(&adjacency)) {
+            Some(m) => (&m.tiles, &m.sprites[..]),
+            None => {
+                return PickedTile {
+                    coord: NO_TILE,
+                    sprites: &[],
+                };
+            }
+        }
     };
 
     if candidates.is_empty() {
-        return (0, 0);
+        return PickedTile {
+            coord: (0, 0),
+            sprites: &[],
+        };
     }
     // Position hash picks the variant: deterministic, no jump after hot reload.
     let index = variant_index(tx, ty, &def.path, candidates.len());
-    candidates[index]
+    PickedTile {
+        coord: candidates[index],
+        sprites,
+    }
 }
 
 /// Deterministic variant index.
 fn variant_index(tx: u32, ty: u32, path: &str, len: usize) -> usize {
+    hash_index(tx, ty, path, &[], len)
+}
+
+/// Keep overlay choice independent from the base texture choice while remaining stable.
+fn overlay_index(tx: u32, ty: u32, path: &str, len: usize) -> usize {
+    hash_index(tx, ty, path, b"animated-overlay", len)
+}
+
+fn hash_index(tx: u32, ty: u32, path: &str, domain: &[u8], len: usize) -> usize {
     // FNV-1a: spread enough, and cheap enough.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in tx.to_le_bytes().iter().chain(ty.to_le_bytes().iter()) {
+    for byte in tx
+        .to_le_bytes()
+        .iter()
+        .chain(ty.to_le_bytes().iter())
+        .chain(domain.iter())
+        .chain(path.as_bytes().iter())
+    {
         hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    for byte in path.bytes() {
-        hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     (hash % len as u64) as usize
@@ -180,6 +291,7 @@ mod tests {
                     masks: vec![MaskEntry {
                         mask: [2, 0, 2, 1, 1, 1, 2, 1, 2],
                         tiles: vec![(0, 0)],
+                        sprites: vec![],
                     }],
                     center: vec![(0, 2)],
                     padding: vec![(0, 3)],
@@ -265,6 +377,77 @@ mod tests {
         );
     }
 
+    /// Vanilla's `TileHandler` returns `null` when the adjacency matches no mask
+    /// (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:326-341), and `Generate` then
+    /// leaves the cell untouched (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:252-260
+    /// `if (tiles != null)`). The engine must express that as "no tile", NOT as the
+    /// center variant.
+    #[test]
+    fn a_cell_without_a_matching_mask_has_no_tile() {
+        // The single mask of `defs()` is `x0x-111-x1x`: it needs an empty top and
+        // solid left/right/bottom. A lonely tile at (0,0) has an empty top, an empty
+        // left, an empty bottom -> no mask matches.
+        let mut tiles = Tileset::new("Gameplay", 2, 2);
+        tiles.set(0, 0, 3);
+        let coords = generate(&tiles, &defs());
+        assert_eq!(
+            coords[0], NO_TILE,
+            "a cell matching no mask must have no tile at all"
+        );
+        assert!(
+            is_no_tile(coords[0]),
+            "the no-mask cell carries the NO_TILE sentinel"
+        );
+        assert_ne!(
+            coords[0],
+            (0, 2),
+            "the center variant must not be used as a fallback"
+        );
+    }
+
+    /// A cell whose adjacency does match still takes that mask's tile.
+    #[test]
+    fn a_cell_with_a_matching_mask_takes_the_mask_tile() {
+        // Only the bottom row is solid: the top neighbor is empty and left/right/bottom
+        // are solid -> `x0x-111-x1x` matches -> the mask's tile (0,0).
+        let mut tiles = Tileset::new("Gameplay", 3, 3);
+        for x in 0..3 {
+            tiles.set(x, 2, 3);
+        }
+        let coords = generate(&tiles, &defs());
+        assert_eq!(
+            coords[2 * 3 + 1],
+            (0, 0),
+            "a matching cell takes the mask tile"
+        );
+        assert!(
+            !is_no_tile(coords[2 * 3 + 1]),
+            "a matching cell is not the NO_TILE sentinel"
+        );
+    }
+
+    /// The all-connected case keeps using center / padding
+    /// (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:317-324).
+    #[test]
+    fn the_all_connected_case_still_uses_center_and_padding() {
+        // Room mode (EdgesExtend): every probe clamps to a solid edge cell, so all
+        // nine neighbors connect and the 2-away probes succeed -> the center art.
+        let extended = generate(&full_grid(), &defs());
+        assert_eq!(
+            extended[4],
+            (0, 2),
+            "all-connected room cell takes the center art"
+        );
+        // Box mode (GenerateBox, out-of-bounds = empty): the 2-away probe leaves
+        // the box -> the padding art.
+        let boxed = generate_with(&full_grid(), &defs(), Oob::Empty);
+        assert_eq!(
+            boxed[4],
+            (0, 3),
+            "all-connected box cell takes the padding art"
+        );
+    }
+
     #[test]
     fn variant_choice_is_deterministic() {
         let tiles = full_grid();
@@ -336,6 +519,36 @@ mod tests {
             "expected varied tile coordinates, got {used:?} - \
              the autotiler collapsed every tile onto one variant"
         );
+    }
+
+    #[test]
+    fn matching_masks_emit_one_stable_overlay_choice() {
+        let mut tiles = Tileset::new("Gameplay", 3, 3);
+        for x in 0..3 {
+            tiles.set(x, 2, 3);
+        }
+        let mut animated_defs = defs();
+        animated_defs
+            .tilesets
+            .get_mut("3")
+            .expect("test tileset")
+            .masks[0]
+            .sprites = vec!["glow".into(), "dust".into()];
+
+        // Vanilla calls Calc.Random.Choose(tiles.OverlapSprites) once after the
+        // base texture choice (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:252-259).
+        // The position hash replaces only the RNG so hot reload stays stable.
+        let generated = generate_with_overlays(&tiles, &animated_defs);
+        assert_eq!(generated.coords, generate(&tiles, &animated_defs));
+        assert_eq!(generated, generate_with_overlays(&tiles, &animated_defs));
+        assert_eq!(generated.overlays.len(), 3);
+        for (x, overlay) in generated.overlays.iter().enumerate() {
+            assert_eq!((overlay.x, overlay.y), (x as u32, 2));
+            assert!(overlay.name == "glow" || overlay.name == "dust");
+        }
+
+        let no_sprites = generate_with_overlays(&tiles, &defs());
+        assert!(no_sprites.overlays.is_empty());
     }
 
     /// The lexicographically smallest `.map` under `dir` (no map name is hardcoded).

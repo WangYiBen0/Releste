@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use releste_map::{
-    Backdrop, Decal, MapDocument, MapStyle, RectDef, Room, SyncMode, SyncRule, Tileset, TriggerData,
+    Backdrop, Decal, FadeSegment, MapDocument, MapStyle, RectDef, Room, SyncMode, SyncRule,
+    Tileset, TriggerData,
 };
 use releste_world::{EntityData, EntityId, FieldValue};
 use tracing::{info, warn};
@@ -182,7 +183,34 @@ impl Pipeline {
     /// XML is the original format and is only parsed at build time (AGENTS.md 4.6).
     fn convert_tilesets(&mut self) -> Result<(), PipelineError> {
         self.convert_tileset_xml("Graphics/ForegroundTiles.xml", "atlas/tilesets.toml")?;
-        self.convert_tileset_xml("Graphics/BackgroundTiles.xml", "atlas/bg_tilesets.toml")
+        self.convert_tileset_xml("Graphics/BackgroundTiles.xml", "atlas/bg_tilesets.toml")?;
+        self.convert_animated_tiles()
+    }
+
+    /// `Graphics/AnimatedTiles.xml` -> `atlas/animated_tiles.toml`.
+    fn convert_animated_tiles(&mut self) -> Result<(), PipelineError> {
+        let xml_path = self.config.source.join("Graphics/AnimatedTiles.xml");
+        if !xml_path.is_file() {
+            self.report.warn(format!(
+                "animated tiles xml not found: {}",
+                xml_path.display()
+            ));
+            return Ok(());
+        }
+        let doc = crate::animated_tiles::from_file(&xml_path)
+            .map_err(|e| PipelineError::io(xml_path.display(), std::io::Error::other(e)))?;
+        let out_path = self.safe_out(Path::new("atlas/animated_tiles.toml"))?;
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| PipelineError::io(parent.display(), e))?;
+        }
+        let text = toml::to_string_pretty(&doc)
+            .map_err(|e| PipelineError::io(out_path.display(), std::io::Error::other(e)))?;
+        std::fs::write(&out_path, text).map_err(|e| PipelineError::io(out_path.display(), e))?;
+        info!(
+            animations = doc.animations.len(),
+            "converted animated tiles"
+        );
+        Ok(())
     }
 
     /// One `<Tileset>` table: XML -> TOML.
@@ -442,30 +470,36 @@ impl Pipeline {
         let textures = build
             .textures
             .iter()
-            .map(|t| TextureOut {
-                name: &t.name,
-                kind: t.source.kind(),
-                // Always the payload this tool wrote (or copied) for the group.
-                source: t.source.path().to_string_lossy().replace('\\', "/"),
-                width: t.width,
-                height: t.height,
-                sprites: t
+            .map(|t| {
+                let sprites = t
                     .sprites
                     .iter()
-                    .map(|s| SpriteOut {
-                        name: &s.name,
-                        x: s.x,
-                        y: s.y,
-                        w: s.w,
-                        h: s.h,
-                        origin_x: -s.origin_x,
-                        origin_y: -s.origin_y,
-                        frame_w: s.frame_w,
-                        frame_h: s.frame_h,
+                    .map(|s| {
+                        let (origin_x, origin_y) = converted_origin(s.origin_x, s.origin_y);
+                        SpriteOut {
+                            name: &s.name,
+                            x: s.x,
+                            y: s.y,
+                            w: s.w,
+                            h: s.h,
+                            origin_x,
+                            origin_y,
+                            frame_w: s.frame_w,
+                            frame_h: s.frame_h,
+                        }
                     })
-                    .collect(),
+                    .collect();
+                TextureOut {
+                    name: &t.name,
+                    kind: t.source.kind(),
+                    // Always the payload this tool wrote (or copied) for the group.
+                    source: t.source.path().to_string_lossy().replace('\\', "/"),
+                    width: t.width,
+                    height: t.height,
+                    sprites,
+                }
             })
-            .collect();
+            .collect::<Vec<_>>();
 
         let out = AtlasOut {
             name,
@@ -677,6 +711,24 @@ impl Pipeline {
                     }
                 }
 
+                // Level-level camera offset and down-transition flag (appended in v4):
+                // `cameraOffsetX` / `cameraOffsetY` are in units of 48 / 32 px
+                // (references/Celeste.exe.cs.d/Celeste/Level.cs:103-111, applied at references/Celeste.exe.cs.d/Celeste/Level.cs:437-439);
+                // `disableDownTransition` blocks leaving the room downwards
+                // (references/Celeste.exe.cs.d/Celeste/LevelData.cs:203, enforced at references/Celeste.exe.cs.d/Celeste/Level.cs:2800-2806).
+                let camera_offset_x = lv
+                    .attr("cameraOffsetX")
+                    .and_then(BinValue::as_f32)
+                    .unwrap_or(0.0);
+                let camera_offset_y = lv
+                    .attr("cameraOffsetY")
+                    .and_then(BinValue::as_f32)
+                    .unwrap_or(0.0);
+                let disable_down_transition = lv
+                    .attr("disableDownTransition")
+                    .and_then(BinValue::as_bool)
+                    .unwrap_or(false);
+
                 let mut triggers = Vec::new();
                 if let Some(group) = lv.child("triggers") {
                     for tr in &group.children {
@@ -705,6 +757,20 @@ impl Pipeline {
                                     }
                                 })
                                 .collect(),
+                            // Trigger `<node>` children are the `CameraTargetTrigger` anchor
+                            // (references/Celeste.exe.cs.d/Celeste/LevelData.cs:372-386,
+                            // references/Celeste.exe.cs.d/Celeste/CameraTargetTrigger.cs:34).
+                            nodes: tr
+                                .children
+                                .iter()
+                                .filter(|child| child.name.eq_ignore_ascii_case("node"))
+                                .filter_map(|child| {
+                                    Some((
+                                        child.attr("x").and_then(BinValue::as_f32)?,
+                                        child.attr("y").and_then(BinValue::as_f32)?,
+                                    ))
+                                })
+                                .collect(),
                         });
                     }
                 }
@@ -728,6 +794,9 @@ impl Pipeline {
                     fg_decals,
                     bg_scenery,
                     fg_scenery,
+                    camera_offset_x,
+                    camera_offset_y,
+                    disable_down_transition,
                 });
             }
         }
@@ -1161,9 +1230,22 @@ fn parse_backdrop(
     backdrop.instant_out = attr_or(child, above, "instantOut")
         .and_then(BinValue::as_bool)
         .unwrap_or(false);
-    // Session attributes not yet ported: they need Session flags / dream state / gradient band width; name them
-    // and warn first (must not be dropped silently, AGENTS.md 15.9).
-    for attr in ["flag", "notflag", "always", "dreaming", "fadex", "fadey"] {
+    // Fading (appended in v4): `fadeIn` toggles the time-based fade (references/Celeste.exe.cs.d/Celeste/MapData.cs:376,
+    // field at references/Celeste.exe.cs.d/Celeste/Parallax.cs:15), `fadex` / `fadey` are the alpha bands
+    // (references/Celeste.exe.cs.d/Celeste/MapData.cs:665-740, consumed by references/Celeste.exe.cs.d/Celeste/Backdrop.cs:36-44 and
+    // applied at references/Celeste.exe.cs.d/Celeste/Parallax.cs:47-54).
+    backdrop.fade_in = attr_or(child, above, "fadeIn")
+        .and_then(BinValue::as_bool)
+        .unwrap_or(false);
+    if let Some(spec) = attr_or(child, above, "fadex").and_then(BinValue::as_str) {
+        backdrop.fade_x = parse_fade_segments(spec, "fadex", &backdrop.texture);
+    }
+    if let Some(spec) = attr_or(child, above, "fadey").and_then(BinValue::as_str) {
+        backdrop.fade_y = parse_fade_segments(spec, "fadey", &backdrop.texture);
+    }
+    // Session attributes not yet ported: they need Session flags / dream state; name them and warn
+    // first (must not be dropped silently, AGENTS.md 15.9).
+    for attr in ["flag", "notflag", "always", "dreaming"] {
         if attr_or(child, above, attr).is_some() {
             warn!(attribute = attr, texture = %backdrop.texture,
                   "backdrop session attribute is not supported yet; ignoring it");
@@ -1202,6 +1284,75 @@ fn parse_backdrop(
     }
 
     backdrop
+}
+
+/// Parse a `fadex=` / `fadey=` spec into fade segments.
+///
+/// Vanilla `ParseBackdrop` (`references/Celeste.exe.cs.d/Celeste/MapData.cs:665-740`): the spec is
+/// `from-to,fadeFrom-fadeTo` entries separated by `:`, where a leading `n` on either bound negates it
+/// (`n40-0,0-1` means "from -40 to 0"). Entries whose two halves do not split into exactly two parts are
+/// skipped, exactly like the C# length check.
+fn parse_fade_segments(spec: &str, attribute: &str, texture: &str) -> Vec<FadeSegment> {
+    let mut out = Vec::new();
+    for entry in spec.split(':') {
+        let halves: Vec<&str> = entry.split(',').collect();
+        if halves.len() != 2 {
+            warn!(
+                attribute,
+                value = entry,
+                texture,
+                "fade band entry does not have the `from-to,fromAlpha-toAlpha` shape; skipping it"
+            );
+            continue;
+        }
+        let Some((pos_from, pos_to)) = parse_fade_range(halves[0], attribute, texture) else {
+            continue;
+        };
+        let Some((from, to)) = parse_fade_range(halves[1], attribute, texture) else {
+            continue;
+        };
+        out.push(FadeSegment {
+            pos_from,
+            pos_to,
+            from,
+            to,
+        });
+    }
+    out
+}
+
+/// Parse one `a-b` pair of a fade band, honouring vanilla's leading `n` negation.
+fn parse_fade_range(text: &str, attribute: &str, texture: &str) -> Option<(f32, f32)> {
+    let bounds: Vec<&str> = text.split('-').collect();
+    if bounds.len() != 2 {
+        warn!(
+            attribute,
+            value = text,
+            texture,
+            "fade band bound is not a `from-to` pair; skipping the entry"
+        );
+        return None;
+    }
+    let signed = |raw: &str| -> Option<f32> {
+        let (negative, digits) = match raw.strip_prefix('n') {
+            Some(rest) => (true, rest),
+            None => (false, raw),
+        };
+        let value: f32 = digits.trim().parse().ok()?;
+        Some(if negative { -value } else { value })
+    };
+    match (signed(bounds[0]), signed(bounds[1])) {
+        (Some(a), Some(b)) => Some((a, b)),
+        _ => {
+            warn!(
+                attribute,
+                value = text,
+                texture,
+                "fade band bound is not a number; skipping the entry"
+            );
+            None
+        }
+    }
 }
 
 /// The room list from `only=` / `exclude=` -> a set of concrete room names.
@@ -1417,8 +1568,29 @@ pub fn example_sync_rule(kind: &str, flag: &str) -> SyncRule {
     }
 }
 
+/// Convert a source `MTexture.DrawOffset` into the runtime draw origin.
+///
+/// Vanilla subtracts `DrawOffset` from the draw position
+/// (`references/Celeste.exe.cs.d/Monocle/MTexture.cs:156-164,181-184`), so the source origin is
+/// negated uniformly. Sprite-specific adjustments are not part of source conversion.
+fn converted_origin(origin_x: i16, origin_y: i16) -> (i16, i16) {
+    (-origin_x, -origin_y)
+}
+
 /// Top-level structure of `Gameplay.sprites.toml`.
 #[derive(serde::Serialize)]
 struct SpritesToml {
     sprite: Vec<crate::sprites_xml::SpriteDef>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::converted_origin;
+
+    #[test]
+    fn source_origins_are_negated_without_sprite_special_cases() {
+        // Gameplay bgs\\00\\fg0: the former +8 hedge override produced y = 153 here.
+        assert_eq!(converted_origin(0, -145), (0, 145));
+        assert_eq!(converted_origin(-3, 7), (3, -7));
+    }
 }

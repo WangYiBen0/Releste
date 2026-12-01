@@ -20,7 +20,7 @@
 //!   tile kinds (`Player.DustParticleFromSurfaceIndex`). releste has no surface table,
 //!   so every burst uses plain `Dust`, like the vanilla default.
 
-use releste_math::{Fx, Vec2};
+use releste_math::{Fx, Rect, Vec2};
 use releste_render::{GpuRenderer, SpriteDraw};
 use tracing::warn;
 
@@ -270,6 +270,26 @@ impl ParticleSystem {
         }
     }
 
+    /// Clear every particle outside `bounds`, using vanilla's strict interior test.
+    ///
+    /// `Level.TransitionRoutine` inflates the new room by 16 px and calls
+    /// `Particles.ClearRect(bounds, inside: false)` on arrival
+    /// (`references/Celeste.exe.cs.d/Celeste/Level.cs:1619-1623`). Vanilla
+    /// `ParticleSystem.ClearRect` treats points on the rectangle edges as outside
+    /// (`references/Celeste.exe.cs.d/Monocle/ParticleSystem.cs:26-35`).
+    pub(crate) fn clear_outside(&mut self, bounds: Rect) {
+        for particle in &mut self.particles {
+            let p = particle.position;
+            let strictly_inside = p.x > bounds.min.x
+                && p.y > bounds.min.y
+                && p.x < bounds.max.x
+                && p.y < bounds.max.y;
+            if !strictly_inside {
+                particle.active = false;
+            }
+        }
+    }
+
     /// Append this system's draws at `layer`.
     ///
     /// `Particle.Render` truncates the position to whole pixels and draws the source
@@ -386,6 +406,30 @@ mod tests {
         let mut bursts = vec![Burst::new(Vec2::ZERO, PI_OVER_2, 255); 4];
         system.emit(&mut bursts);
         assert_eq!(system.alive(), MAX_PARTICLES);
+    }
+
+    /// Arrival retains only the strict interior of the 16 px inflated room.
+    #[test]
+    fn transition_clear_uses_inflated_bounds_and_strict_edges() {
+        let mut system = ParticleSystem::new();
+        system.particles[0].active = true;
+        system.particles[0].position = Vec2::from_f32s(160.0, 90.0);
+        system.particles[1].active = true;
+        system.particles[1].position = Vec2::from_f32s(-100.0, 90.0);
+        system.particles[2].active = true;
+        system.particles[2].position = Vec2::from_f32s(-16.0, 90.0);
+        let bounds = Rect::from_origin_size(Vec2::ZERO, Vec2::from_f32s(320.0, 180.0))
+            .inflate(Fx::from_int(16));
+
+        system.clear_outside(bounds);
+
+        assert!(system.particles[0].active);
+        assert!(!system.particles[1].active);
+        assert!(
+            !system.particles[2].active,
+            "the edge is outside in vanilla"
+        );
+        assert_eq!(system.alive(), 1);
     }
 
     /// CubeOut(0) = 0, CubeOut(1) = 1, and it is monotonic in between.

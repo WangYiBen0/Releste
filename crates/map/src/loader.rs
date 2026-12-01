@@ -175,12 +175,25 @@ mod tests {
                 tiles: Tileset::new("Gameplay", 40, 23),
                 bg: Tileset::new("BackgroundTiles", 40, 23),
                 entities: vec![],
-                triggers: vec![],
+                triggers: vec![crate::format::TriggerData {
+                    kind: "cameraTargetTrigger".into(),
+                    x: 40.0,
+                    y: 24.0,
+                    width: 32.0,
+                    height: 24.0,
+                    properties: [("lerpStrength".to_string(), "0.5".to_string())]
+                        .into_iter()
+                        .collect(),
+                    nodes: vec![(160.0, 90.0)],
+                }],
                 script: None,
                 bg_decals: vec![],
                 fg_decals: vec![],
                 bg_scenery: Tileset::default(),
                 fg_scenery: Tileset::default(),
+                camera_offset_x: 2.0,
+                camera_offset_y: -1.0,
+                disable_down_transition: true,
             }],
             sync_rules: vec![SyncRule {
                 kind: "door".into(),
@@ -269,7 +282,17 @@ mod tests {
         let bytes = fixtures::to_v2_bytes(&map);
         let loaded = load_map_bytes(&bytes).expect("v2 must migrate");
         assert_eq!(loaded.area, map.area);
-        assert_eq!(loaded.rooms, map.rooms);
+        // Fields appended in v4 have no v2 expressiveness -> neutral.
+        let mut expected = map.clone();
+        for r in &mut expected.rooms {
+            r.camera_offset_x = 0.0;
+            r.camera_offset_y = 0.0;
+            r.disable_down_transition = false;
+            for t in &mut r.triggers {
+                t.nodes.clear();
+            }
+        }
+        assert_eq!(loaded.rooms, expected.rooms);
         assert_eq!(loaded.sync_rules, map.sync_rules);
         let got = &loaded.style.backgrounds[0];
         let want = &map.style.backgrounds[0];
@@ -286,6 +309,51 @@ mod tests {
         assert!(got.exclude_from.is_empty());
         assert!(got.instant_in);
         assert!(!got.instant_out);
+    }
+
+    /// E.11 (golden): a v3 file has no camera offset, `disableDownTransition` or trigger nodes, so those take the
+    /// neutral value while every pre-v3 field survives.
+    #[test]
+    fn v3_fixture_still_loads_and_migrates() {
+        let mut map = sample();
+        let mut bd = crate::format::Backdrop::new("parallax");
+        bd.texture = "bgs/00/bg0".into();
+        bd.fade_in = true;
+        bd.fade_x = vec![crate::format::FadeSegment {
+            pos_from: -40.0,
+            pos_to: 0.0,
+            from: 0.0,
+            to: 1.0,
+        }];
+        map.style.backgrounds.push(bd);
+        let bytes = fixtures::to_v3_bytes(&map);
+        let loaded = load_map_bytes(&bytes).expect("v3 must migrate");
+        assert_eq!(loaded.area, map.area);
+        let room = &loaded.rooms[0];
+        let want = &map.rooms[0];
+        // Appended in v4 (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:162-168,203`): neutral when absent.
+        assert_eq!((room.camera_offset_x, room.camera_offset_y), (0.0, 0.0));
+        assert!(!room.disable_down_transition);
+        assert!(room.triggers[0].nodes.is_empty());
+        // Everything v3 already had survives unchanged.
+        assert_eq!(room.name, want.name);
+        assert_eq!(room.bounds, want.bounds);
+        assert_eq!(room.tiles, want.tiles);
+        assert_eq!(room.triggers[0].kind, want.triggers[0].kind);
+        assert_eq!(
+            (room.triggers[0].x, room.triggers[0].y),
+            (want.triggers[0].x, want.triggers[0].y)
+        );
+        assert_eq!(room.triggers[0].properties, want.triggers[0].properties);
+        // Backdrop fading was appended in v4 too: a v3 file takes "no fading"
+        // (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:32-39`, `references/Celeste.exe.cs.d/Celeste/Backdrop.cs:36-44`).
+        let got_bd = &loaded.style.backgrounds[0];
+        assert!(!got_bd.fade_in);
+        assert!(got_bd.fade_x.is_empty());
+        assert!(got_bd.fade_y.is_empty());
+        // Everything v3 already had survives.
+        assert_eq!(got_bd.texture, map.style.backgrounds[0].texture);
+        assert_eq!(got_bd.kind, map.style.backgrounds[0].kind);
     }
 
     /// v0 has no migration chain, so it must be named explicitly rather than treated as a parse failure.

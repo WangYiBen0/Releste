@@ -193,6 +193,27 @@ impl Reload {
                 entity.set("y", releste_world::FieldValue::Float(pos.y.to_f32()));
                 report.moved += 1;
             }
+            Patch::UpdateEntityNodes { id, nodes } => {
+                let Some(entity) = world.get_mut(id) else {
+                    report
+                        .skipped
+                        .push(format!("UpdateEntityNodes: id {id} not found"));
+                    warn!(%id, "UpdateEntityNodes: id not found, skipping");
+                    return Ok(());
+                };
+                entity.nodes = nodes;
+                report.updated += 1;
+            }
+            Patch::UpdateStyle(_) => {
+                // The map document and backdrop resources are owned by the game
+                // session; this arm records the document-layer change.
+                report.updated += 1;
+            }
+            Patch::UpdateRoomMetadata { .. } | Patch::UpdateTriggers { .. } => {
+                // Room data and trigger resources are likewise consumed from the
+                // replaced map document without rebuilding the player.
+                report.updated += 1;
+            }
             Patch::ReplaceTiles(_tiles) => {
                 // The tileset replacement is consumed by the render layer; only
                 // flagged here.
@@ -214,6 +235,7 @@ impl Reload {
         let kind_id = kind_id_for(&data.kind);
         let mut entity = Entity::new(data.id, kind_id);
         entity.properties = data.properties.clone();
+        entity.nodes = data.nodes.clone();
         entity.set("x", releste_world::FieldValue::Float(data.x));
         entity.set("y", releste_world::FieldValue::Float(data.y));
         if let Some(w) = data.width {
@@ -549,6 +571,36 @@ mod tests {
 
         let after = w.get(player).expect("player must survive reload");
         assert_eq!(after.properties, before.properties);
+    }
+
+    #[test]
+    fn entity_nodes_update_without_touching_other_state() {
+        let mut w = world_fixture();
+        w.get_mut(id(1)).unwrap().set("hp", FieldValue::Int(3));
+        let mut r = Reload::new();
+        r.apply(
+            &mut w,
+            vec![Patch::UpdateEntityNodes {
+                id: id(1),
+                nodes: vec![(12.0, 34.0), (56.0, 78.0)],
+            }],
+        )
+        .unwrap();
+
+        let entity = w.get(id(1)).unwrap();
+        assert_eq!(entity.nodes, vec![(12.0, 34.0), (56.0, 78.0)]);
+        assert_eq!(entity.get("hp"), Some(&FieldValue::Int(3)));
+    }
+
+    #[test]
+    fn added_entities_retain_their_nodes() {
+        let mut w = world_fixture();
+        let mut data = edata(id(7), "wire", 20.0, 30.0, 0, 0);
+        data.nodes = vec![(40.0, 50.0)];
+        Reload::new()
+            .apply(&mut w, vec![Patch::AddEntity(data)])
+            .unwrap();
+        assert_eq!(w.get(id(7)).unwrap().nodes, vec![(40.0, 50.0)]);
     }
 
     #[test]

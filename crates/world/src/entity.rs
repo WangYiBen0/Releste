@@ -16,6 +16,8 @@ pub struct Entity {
     pub id: EntityId,
     pub kind_id: EntityKindId,
     pub properties: BTreeMap<String, FieldValue>,
+    /// Entity nodes in room-local coordinates, preserved by hot-reload patches.
+    pub nodes: Vec<(f32, f32)>,
 }
 
 impl Entity {
@@ -24,6 +26,7 @@ impl Entity {
             id,
             kind_id,
             properties: BTreeMap::new(),
+            nodes: Vec::new(),
         }
     }
 

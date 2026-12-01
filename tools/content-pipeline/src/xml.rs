@@ -33,6 +33,8 @@ pub struct SetElement {
     pub mask: String,
     /// The `tiles` attribute (`0,0;1,0;2,0`).
     pub tiles: String,
+    /// Comma-separated vanilla `OverlapSprites` animation names.
+    pub sprites: Vec<String>,
 }
 
 /// Parse failure.
@@ -125,9 +127,20 @@ fn parse_tileset(xml: &str, start: usize) -> Result<(TilesetElement, usize), Xml
         let self_closing = tail.find("/>").ok_or(XmlError::Unterminated(start))?;
         let inner = &tail[4..self_closing];
         if let (Some(mask), Some(tiles)) = (attribute(inner, "mask"), attribute(inner, "tiles")) {
+            let sprites = attribute(inner, "sprites")
+                .map(|value| {
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
             sets.push(SetElement {
                 mask: mask.to_string(),
                 tiles: tiles.to_string(),
+                sprites,
             });
         }
         rest = &tail[self_closing + 2..];
@@ -144,7 +157,7 @@ fn parse_tileset(xml: &str, start: usize) -> Result<(TilesetElement, usize), Xml
 }
 
 /// Extract `name="value"` (or `name='value'`) from an attribute string.
-fn attribute<'a>(attributes: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn attribute<'a>(attributes: &'a str, name: &str) -> Option<&'a str> {
     let pattern = format!("{name}=");
     let at = attributes.find(&pattern)?;
     let rest = &attributes[at + pattern.len()..];
