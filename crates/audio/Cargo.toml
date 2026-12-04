@@ -2,7 +2,6 @@
 name = "releste-audio"
 version.workspace = true
 edition.workspace = true
-build = "build.rs"
 
 [features]
 default = []

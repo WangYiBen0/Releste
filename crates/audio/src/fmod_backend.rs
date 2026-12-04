@@ -4,9 +4,7 @@
 //! This module does **not link** FMOD; its public default entry probes the
 //! platform Studio library first, then retains the core Ex/Legacy fallback.
 //!
-//! - Build time: `build.rs` probes for the library location and, when it is
-//!   missing, reports the error in the format AGENTS.md specifies
-//!   (`RELESTE_FMOD_ALLOW_MISSING=1` skips it).
+//! - Build time: no FMOD library is required or probed.
 //! - Runtime: [`FmodBackend::new`] opens the library and probes the API
 //!   generation; on failure it returns [`AudioError::FmodNotFound`] or
 //!   [`AudioError::FmodUnusable`].
@@ -111,13 +109,8 @@ fn default_core_library_name() -> &'static str {
     }
 }
 
-/// Library path probed by the build script (if found).
-pub fn probed_library_path() -> Option<PathBuf> {
-    option_env!("RELESTE_FMOD_PATH").map(PathBuf::from)
-}
-
-/// Candidate library paths: explicit overrides first, then Studio auto-probe,
-/// then the build-script probe and core default for explicit Ex/Legacy setups.
+/// Candidate library paths: explicit overrides first, then Studio auto-probe
+/// and the core default for explicit Ex/Legacy setups.
 fn candidate_paths() -> Vec<PathBuf> {
     let mut out = Vec::new();
     for var in [
@@ -137,9 +130,6 @@ fn candidate_paths() -> Vec<PathBuf> {
 fn append_default_candidates(out: &mut Vec<PathBuf>) {
     for name in studio_library_names() {
         push_candidate(out, PathBuf::from(name));
-    }
-    if let Some(path) = probed_library_path() {
-        push_candidate(out, path);
     }
     push_candidate(out, PathBuf::from(default_core_library_name()));
 }

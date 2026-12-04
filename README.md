@@ -225,9 +225,8 @@ Get `libfmod.so` yourself from <https://www.fmod.com/download> and point
 
 No FMOD binary is vendored (AGENTS.md 4.7). With the `fmod` feature enabled:
 
-- **At build time**: `crates/audio/build.rs` probes for the system library and,
-  if it is missing, fails with the message format AGENTS.md specifies. Set
-  `RELESTE_FMOD_ALLOW_MISSING=1` to skip the probe.
+- **At build time**: no FMOD library is required or probed. The backend uses
+  runtime dynamic loading, so every workspace target builds without the SDK.
 - **At run time**: `FmodBackend::new` opens the library with `libloading` and
   **identifies the API generation from its symbols** - the three generations
   have mutually incompatible ABIs, and getting it wrong fails silently:
@@ -312,7 +311,6 @@ To reproduce (the library is not committed, copy it out of `references/`):
 mkdir -p .fmod && cp references/Celeste/lib64/libfmod*.so.10 .fmod/
 cd .fmod && ln -sf libfmod.so.10 libfmod.so && cd ..
 
-RELESTE_FMOD_ALLOW_MISSING=1 \
 RELESTE_FMOD_STUDIO_LIB="$PWD/.fmod/libfmodstudio.so" \
 RELESTE_FMOD_BANKS="$PWD/resources/Gameplay/audio" \
 LD_LIBRARY_PATH="$PWD/.fmod" \

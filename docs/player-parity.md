@@ -121,8 +121,8 @@ Ordered by how quickly a player would notice, not by difficulty.
 ## 4. How to re-audit
 
 ```bash
-RELESTE_FMOD_ALLOW_MISSING=1 cargo run -p releste-game --example citation_audit -- --all --coverage
-RELESTE_FMOD_ALLOW_MISSING=1 cargo run -p releste-game --example citation_audit -- --find Jump
+cargo run -p releste-game --example citation_audit -- --all --coverage
+cargo run -p releste-game --example citation_audit -- --find Jump
 ```
 
 The `releste-vanilla-audit` skill (`.agents/skills/releste-vanilla-audit/SKILL.md`)

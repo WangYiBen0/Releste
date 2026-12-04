@@ -80,8 +80,8 @@
           echo "GUI: wayland / libX11 / libxkbcommon / vulkan-loader are on LD_LIBRARY_PATH,"
           echo "  so \`cargo run -p releste-game\` opens a window as-is."
           echo ""
-          echo "FMOD: this repository ships no libfmod.so - provide your own:"
-          echo "  RELESTE_FMOD_ALLOW_MISSING=1 RELESTE_FMOD_LIB=/path/to/libfmod.so \\"
+          echo "FMOD: no library is needed to build; runtime loading is optional:"
+          echo "  RELESTE_FMOD_LIB=/path/to/libfmod.so \\"
           echo "    cargo test -p releste-audio --features fmod -- --nocapture"
         '';
       };

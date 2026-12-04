@@ -21,8 +21,8 @@ project goals (AGENTS.md 1):
    never have audio while FMOD is the backend. crates/game/Cargo.toml
    already excludes the fmod feature on wasm: wasm builds are silently mute.
 3. The toolchain story is fiction. nix/rust.nix builds stub .so files
-   exporting fake FMOD_* symbols to make the probe test pass, and sets
-   RELESTE_FMOD_ALLOW_MISSING=1 so CI never touches a real audio device.
+   exporting fake FMOD_* symbols to make the runtime probe test pass without
+   requiring a proprietary library or a real audio device.
    Users must hand-place libfmodstudio.so.10 and step on the bitness /
    executable-stack traps documented in README ("Three traps when using an
    older FMOD").
@@ -124,8 +124,8 @@ Capability mapping (kira 0.10 API, verified against the crate sources):
    choice: kira backend first; FMOD only via the optional plugin.
 2. AGENTS.md 2 / 4.7 / 12 and the ROADMAP rows updated to the kira default
    (done together with this document).
-3. build.rs FMOD probe + nix stub checks move with the future plugin; the
-   core workspace no longer probes for proprietary libraries.
+3. The obsolete build.rs FMOD probe is removed; the core workspace no longer
+   probes for proprietary libraries. Nix stub checks move with the future plugin.
 
 ### T1 - open-source audio path (Phase 7 main body)
 
@@ -148,9 +148,8 @@ Capability mapping (kira 0.10 API, verified against the crate sources):
    duck, alt-music mains-mute, cassette block sync, chase-music layers,
    assist speed 50%-160%, checkpoint/death/dash loudness balance,
    mirror-mode pan flip.
-5. FMOD legacy code (fmod_backend.rs, fmod_studio.rs, build.rs probe, nix
-   stubs) relocates to plugins-src/audio-fmod/ as the one sanctioned
-   native plugin.
+5. FMOD legacy code (fmod_backend.rs, fmod_studio.rs, nix stubs) relocates
+   to plugins-src/audio-fmod/ as the one sanctioned native plugin.
 
 ### T2 - optional depth (only if T1 calibration proves it necessary)
 

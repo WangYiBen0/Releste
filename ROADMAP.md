@@ -383,7 +383,7 @@ into `resources/<ns>/audio/`, and FMOD survives only as the optional
 | 7.3 | `events.toml` v1 schema + converter pass for the ~40 adaptive events (music, 11 snapshots, ambience, cassette, ch10); mechanical mapping for the remaining ~740 one-shots | 7.2 | [ ] |
 | 7.4 | `KiraBackend` implementing `AudioBackend`: bus tree from Buses.cs (9), VCA volumes per the existing parity tests in `crates/audio`, x-only pan from camera with MirrorMode flip (Audio.cs:368-388), loop/oneshot from events.toml | 7.3 | [ ] |
 | 7.5 | Event graph interpreter: params (31 names), layer automation, snapshot presets with tween times (pause/underwater/dialogue/mains-mute/assist-speed) | 7.4 | [ ] |
-| 7.6 | Relocate FMOD code to `plugins-src/audio-fmod/` (standalone cdylib crate, own workspace, per the clock-plugin layout); remove build.rs probe + nix stub checks from the core | 7.1 | [ ] |
+| 7.6 | Relocate FMOD code to `plugins-src/audio-fmod/` (standalone cdylib crate, own workspace, per the clock-plugin layout); move the nix stub checks out of the core | 7.1 | [ ] |
 | 7.7 | Manual parity listening checklist (docs/audio-de-fmod.md section 4 T1.4), run against vanilla on the same room sequence | 7.5 | [ ] |
 
 Acceptance: `cargo run --bin releste` on a clean nix shell with **no FMOD
