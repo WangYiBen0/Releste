@@ -78,6 +78,19 @@ Ordered by how quickly a player would notice, not by difficulty.
 - **`Level.Wind`**: not modelled, so `Parallax.WindMultiplier`
   (references/Celeste.exe.cs.d/Celeste/Parallax.cs:31) and the wind chapters' drift
   are inert.
+- **Draw order**: layers are `-vanilla_depth`, so the solid tiles now draw **in front
+  of** the player, like vanilla (`SolidTiles.Depth = -10000`, drawn last by
+  `EntityList.CompareDepth`). Dust goes to `Level.Particles` (-8000): over the player,
+  under the walls. The one deviation left is the parallax background, which stays
+  behind the room here although vanilla renders it after the gameplay buffer
+  (references/Celeste.exe.cs.d/Celeste/Level.cs:2028-2034).
+- **Autotiler RNG**: variant and animation-frame choice use a position hash
+  instead of `Calc.PushRandom(LoadSeed)` (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:267).
+  `MapDocument::load_seed` now carries the vanilla value (schema v5), so switching the
+  autotiler over costs no further version bump, but the sequences still differ.
+- **Pause menu**: the model (rows, cursor) and the input stack match vanilla's
+  `TextMenu` + `Tags.PauseUpdate` split, but the list is only resume/quit; retry,
+  options, save-and-quit and the chapter-specific rows are not ported.
 - **`var_jump < 9`** approximates `varJumpTimer < 0.15f` (references/Celeste.exe.cs.d/Celeste/Player.cs:3411-3414) within
   one tick, because the port decrements the timer earlier in the tick.
 
