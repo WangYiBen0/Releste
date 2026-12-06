@@ -2411,6 +2411,7 @@ fn push_tiles(
             // No mask matched: vanilla leaves that cell empty
             // (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`).
             if releste_map::autotiler::is_no_tile((col, row)) {
+                if std::env::var_os("RELESTE_TILE_DEBUG").is_some() {}
                 continue;
             }
             let cell = sprites::tile_cell(sprite, col, row);

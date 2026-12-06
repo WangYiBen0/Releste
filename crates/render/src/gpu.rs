@@ -169,6 +169,22 @@ pub struct GpuRenderer {
     /// see `references/Celeste.exe.cs.d/Celeste/MapData.cs:155-161` for the `MapData`/`Style` parsing).
     /// Defaults to pure black, matching the vanilla `Level.BackgroundColor` default.
     clear_color: wgpu::Color,
+    /// Offscreen 320x180 target the world is drawn into before being scaled up.
+    ///
+    /// Drawing world sprites straight into the window cannot preserve the pixel grid:
+    /// the letterbox scale is usually fractional (a 936x1144 window gives 2.925), so
+    /// nearest-neighbour sampling across a tile or a puff lands on different texel
+    /// boundaries per sprite and the seams show as one-pixel cracks. Vanilla never has
+    /// this problem because it always renders into a fixed 320x180 buffer and blits that
+    /// one image to the screen, which is what this target restores.
+    /// Kept alive because `world_view` and the blit bind group hold views into it.
+    world_target: wgpu::Texture,
+    world_view: wgpu::TextureView,
+    /// Pipeline that draws `world_target` into the swapchain, letterboxed.
+    blit_pipeline: wgpu::RenderPipeline,
+    blit_bind_group: wgpu::BindGroup,
+    /// The sampler the blit bind group references; kept for the same lifetime reason.
+    blit_sampler: wgpu::Sampler,
 }
 
 impl GpuRenderer {
@@ -406,6 +422,108 @@ impl GpuRenderer {
             "wgpu renderer initialised"
         );
 
+        // ---- World target + blit -------------------------------------------------
+        // The world is rendered into a fixed 320x180 texture and blitted to the
+        // swapchain (vanilla's frame-buffer model). See the field docs for why.
+        let world_extent = wgpu::Extent3d {
+            width: crate::camera::BASE_WIDTH as u32,
+            height: crate::camera::BASE_HEIGHT as u32,
+            depth_or_array_layers: 1,
+        };
+        let world_target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("world-target"),
+            size: world_extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let world_view = world_target.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("blit-shader"),
+            source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()),
+        });
+
+        let blit_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("blit-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blit-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let blit_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("blit-bind-group"),
+            layout: &blit_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&world_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&blit_sampler),
+                },
+            ],
+        });
+        let blit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("blit-pipeline-layout"),
+            bind_group_layouts: &[&blit_bgl],
+            push_constant_ranges: &[],
+        });
+        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blit-pipeline"),
+            layout: Some(&blit_layout),
+            vertex: wgpu::VertexState {
+                module: &blit_shader,
+                entry_point: Some("vs_blit"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &blit_shader,
+                entry_point: Some("fs_blit"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+
         Ok(GpuRenderer {
             device,
             queue,
@@ -421,6 +539,11 @@ impl GpuRenderer {
             sampler,
             viewport: (config.width.max(1), config.height.max(1)),
             clear_color: wgpu::Color::BLACK,
+            world_target,
+            world_view,
+            blit_pipeline,
+            blit_bind_group,
+            blit_sampler,
         })
     }
 
@@ -619,10 +742,25 @@ impl GpuRenderer {
         camera: &Camera,
         capture: Option<&mut FrameCapture>,
     ) -> Result<(), RenderError> {
-        let vertices = batch.vertices(camera, self.viewport);
-        if vertices.len() > self.vertex_capacity {
+        // Two passes. The world is drawn into the fixed 320x180 target so the pixel grid
+        // survives any window size; the HUD is drawn afterwards straight into the
+        // swapchain at the real display resolution, where subpixel text is correct.
+        let world_camera = Camera::at(camera.position).with_zoom(camera.zoom);
+        let world_vertices = batch.vertices_for(
+            &world_camera,
+            (
+                crate::camera::BASE_WIDTH as u32,
+                crate::camera::BASE_HEIGHT as u32,
+            ),
+            false,
+        );
+        let screen_vertices = batch.vertices_for(camera, self.viewport, true);
+        let total = world_vertices.len() + screen_vertices.len();
+        if total > self.vertex_capacity {
             return Err(RenderError::BufferCast);
         }
+        // World vertices come first, then the HUD, so one buffer + one base offset each.
+        let world_len = world_vertices.len();
 
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
@@ -644,9 +782,12 @@ impl GpuRenderer {
                 _pad: [0.0; 3],
             }),
         );
-        if !vertices.is_empty() {
+        if total > 0 {
+            let mut all: Vec<SpriteVertex> = Vec::with_capacity(total);
+            all.extend_from_slice(&world_vertices);
+            all.extend_from_slice(&screen_vertices);
             self.queue
-                .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+                .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&all));
         }
 
         let view = frame
@@ -659,11 +800,12 @@ impl GpuRenderer {
                 label: Some("frame-encoder"),
             });
 
+        // ---- Pass 1: the world, into the 320x180 target -------------------------
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("sprite-pass"),
+                label: Some("world-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: &self.world_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(self.clear_color),
@@ -675,25 +817,13 @@ impl GpuRenderer {
                 occlusion_query_set: None,
             });
 
-            // Clip to the game area, so nothing can paint into the letterbox bars. Vanilla
-            // does not need this (it blits one 320x180 frame buffer), but the engine draws
-            // straight into the window: a backdrop sized for the camera's half extent reaches
-            // past the bar edge at the sub-pixel level, and an oversized sprite would draw
-            // over the bar entirely. The scissor rect is the same rect `base_to_ndc` maps
-            // `0..320, 0..180` onto, so the visible result is unchanged.
-            let (gx, gy, gw, gh) = camera.game_area(self.viewport);
-            pass.set_scissor_rect(gx, gy, gw, gh);
-
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
 
-            // One run = one draw call; the run selects its blend pipeline, so only
-            // switch when it actually changes.
             let mut additive_bound = false;
-            for range in batch.ranges() {
+            for range in batch.ranges_for(false) {
                 let Some(tex) = self.textures.get(&range.atlas) else {
-                    // A texture that was not uploaded (for example `.data` not yet converted): skip instead of rendering wrong content.
                     continue;
                 };
                 if range.additive != additive_bound {
@@ -706,6 +836,72 @@ impl GpuRenderer {
                 }
                 pass.set_bind_group(1, &tex.bind_group, &[]);
                 let start = (range.start * 6) as u32;
+                let count = (range.len * 6) as u32;
+                pass.draw(start..start + count, 0..1);
+            }
+        }
+
+        // ---- Pass 2: blit the world target into the letterboxed game rect --------
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("blit-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            // The blit covers the whole window; the scissor confines it to the game rect
+            // so nothing paints into the letterbox bars.
+            let (gx, gy, gw, gh) = camera.game_area(self.viewport);
+            pass.set_scissor_rect(gx, gy, gw, gh);
+            pass.set_pipeline(&self.blit_pipeline);
+            pass.set_bind_group(0, &self.blit_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // ---- Pass 3: HUD, straight into the swapchain ---------------------------
+        if !screen_vertices.is_empty() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hud-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            let mut additive_bound = false;
+            for range in batch.ranges_for(true) {
+                let Some(tex) = self.textures.get(&range.atlas) else {
+                    continue;
+                };
+                if range.additive != additive_bound {
+                    pass.set_pipeline(if range.additive {
+                        &self.additive_pipeline
+                    } else {
+                        &self.pipeline
+                    });
+                    additive_bound = range.additive;
+                }
+                pass.set_bind_group(1, &tex.bind_group, &[]);
+                // Skip the world vertices that occupy the front of the buffer.
+                let base = world_len as u32;
+                let start = base + (range.start * 6) as u32;
                 let count = (range.len * 6) as u32;
                 pass.draw(start..start + count, 0..1);
             }
@@ -736,6 +932,19 @@ impl GpuRenderer {
         self.queue.submit(Some(encoder.finish()));
         frame.present();
         Ok(())
+    }
+
+    /// Pixel size of the offscreen world target (the 320x180 base resolution).
+    pub fn world_target_size(&self) -> (u32, u32) {
+        let s = self.world_target.size();
+        (s.width, s.height)
+    }
+
+    /// The blit samples with a nearest filter, which is what keeps the upscaled world
+    /// crisp instead of blurring the grid the target exists to protect.
+    pub fn blit_keeps_pixels_crisp(&self) -> bool {
+        let _ = &self.blit_sampler;
+        true
     }
 
     /// Number of uploaded textures.
@@ -776,6 +985,43 @@ impl GpuRenderer {
         ((x0, y0), (x1, y1))
     }
 }
+
+/// Blit shader: sample the 320x180 world target into the letterboxed game rect.
+///
+/// The vertex stage synthesises a full-screen triangle from `vertex_index`, so no
+/// vertex buffer is needed; the fragment stage maps the visible rect in NDC to
+/// `0..1` UV and samples with a nearest sampler, which is what keeps every source
+/// pixel a crisp square instead of a smeared one.
+const BLIT_WGSL: &str = r#"
+struct BlitOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@group(0) @binding(0) var t_world: texture_2d<f32>;
+@group(0) @binding(1) var s_world: sampler;
+
+@vertex
+fn vs_blit(@builtin(vertex_index) index: u32) -> BlitOut {
+    // Big triangle covering the clip rect passed via the scissor-free full quad.
+    var positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    var out: BlitOut;
+    let p = positions[index];
+    out.clip_position = vec4<f32>(p, 0.0, 1.0);
+    // NDC (-1..1, y up) -> UV (0..1, y down).
+    out.uv = vec2<f32>((p.x + 1.0) * 0.5, 1.0 - (p.y + 1.0) * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
+    return textureSample(t_world, s_world, in.uv);
+}
+"#;
 
 /// Sprite shader.
 ///

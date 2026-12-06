@@ -371,6 +371,73 @@ impl SpriteBatch {
         out
     }
 
+    /// Runs of the same texture and blend mode, restricted to draws matching `want_screen`.
+    ///
+    /// The renderer needs two passes: the world goes into a fixed 320x180 target (so the
+    /// pixel grid survives any window size) while the HUD is drawn straight into the
+    /// swapchain at the real display resolution. `want_screen` splits the batch for that.
+    /// Whether a draw belongs to the HUD pass.
+    ///
+    /// Split by **layer**, not by the \`screen\` flag: backdrops are authored in screen
+    /// space but sit *behind* the world (they are the parallax layers), so filing them
+    /// with the HUD would paint them over every tile. Only \`Layer::Ui\` and above is HUD.
+    fn is_hud(d: &SpriteDraw) -> bool {
+        d.layer >= crate::Layer::Ui.value()
+    }
+
+    pub fn ranges_for(&self, want_hud: bool) -> Vec<BatchRange> {
+        // Indices are positions in the **filtered** list, i.e. what
+        // \`vertices_for(.., want_screen)\` emits, so \`start * 6\` addresses the right
+        // vertices in that pass' own array.
+        let mut out: Vec<BatchRange> = Vec::new();
+        let mut emitted = 0usize;
+        let mut i = 0usize;
+        while i < self.draws.len() {
+            if Self::is_hud(&self.draws[i]) != want_hud {
+                i += 1;
+                continue;
+            }
+            let atlas = self.draws[i].atlas;
+            let additive = self.draws[i].additive;
+            let start = emitted;
+            while i < self.draws.len()
+                && Self::is_hud(&self.draws[i]) == want_hud
+                && self.draws[i].atlas == atlas
+                && self.draws[i].additive == additive
+            {
+                i += 1;
+                emitted += 1;
+            }
+            out.push(BatchRange {
+                atlas,
+                additive,
+                start,
+                len: emitted - start,
+            });
+        }
+        out
+    }
+
+    /// Vertices for one pass: `want_screen` selects world (`false`) or HUD (`true`) draws.
+    ///
+    /// `viewport` is the target's pixel size, so the world pass can pass `(320, 180)` and
+    /// have the camera fill the whole texture.
+    pub fn vertices_for(
+        &self,
+        camera: &Camera,
+        viewport: (u32, u32),
+        want_hud: bool,
+    ) -> Vec<SpriteVertex> {
+        let mut sub = SpriteBatch::new(self.draws.len().max(1));
+        sub.draws = self
+            .draws
+            .iter()
+            .copied()
+            .filter(|d| Self::is_hud(d) == want_hud)
+            .collect();
+        sub.dirty = false;
+        sub.vertices(camera, viewport)
+    }
     /// Number of draw calls (= number of runs).
     pub fn draw_call_count(&self) -> usize {
         self.ranges().len()
