@@ -629,7 +629,7 @@ impl GameService {
         gpu: &mut GpuRenderer,
         alpha: f32,
         batch: &mut SpriteBatch,
-        console: &crate::console::DebugConsole,
+        console: &crate::console::Console,
     ) {
         // The clear color comes from the map style (`<Style color=...>` -> `MapStyle::background_color`).
         gpu.set_clear_color(self.session.clear_color());

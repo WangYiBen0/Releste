@@ -59,7 +59,7 @@ pub(crate) fn push_overlay(
     gpu: &GpuRenderer,
     camera: &Camera,
     alpha: f32,
-    console: &crate::console::DebugConsole,
+    console: &crate::console::Console,
 ) {
     let Some((pixel_group, pixel_sprite)) = service.session.atlas.sprite(PIXEL_SPRITE) else {
         return;
@@ -134,7 +134,7 @@ pub(crate) fn push_overlay(
     // The interactive console is rendered in the same base-pixel coordinate system
     // as the readout. Keep it below the readout rather than replacing the hitbox.
     if console.is_open() {
-        let console_lines = console.display_lines();
+        let console_lines = console.render_lines();
         let visible = 6usize;
         let start = console_lines.len().saturating_sub(visible);
         let rows = console_lines.len().min(visible) as f32;
@@ -152,6 +152,16 @@ pub(crate) fn push_overlay(
             panel_h,
             PANEL,
         );
+        // The cursor is a block, like a terminal: it sits under the char the next typed
+        // character would push right, and at the end of the line it follows the last char.
+        let cursor_col = {
+            let current = console_lines.len().saturating_sub(1);
+            if current >= start {
+                Some((current - start, console.cursor()))
+            } else {
+                None
+            }
+        };
         for (row, line) in console_lines.iter().skip(start).enumerate() {
             let y = panel_y + PAD + row as f32 * LINE_H;
             for (col, ch) in line.chars().enumerate() {
@@ -163,6 +173,24 @@ pub(crate) fn push_overlay(
                 screen_quad(
                     out, camera, font_atlas, uv, zoom, x, y, GLYPH_W, GLYPH_H, TEXT,
                 );
+            }
+            if let Some((cursor_row, cursor_col)) = cursor_col {
+                if row == cursor_row {
+                    // Underscore the char at the cursor; past the end, a trailing block.
+                    let x = PAD + cursor_col as f32 * ADVANCE;
+                    screen_quad(
+                        out,
+                        camera,
+                        pixel_atlas,
+                        pixel_uv,
+                        zoom,
+                        x,
+                        y + GLYPH_H,
+                        GLYPH_W,
+                        1.0,
+                        TEXT,
+                    );
+                }
             }
         }
     }

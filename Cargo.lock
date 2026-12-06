@@ -2700,6 +2700,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "flume",
  "image",
  "libloading",
  "releste-audio",

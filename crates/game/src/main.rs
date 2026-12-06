@@ -9,6 +9,7 @@
 
 mod app;
 mod backdrop;
+mod commands;
 mod console;
 mod devtools;
 mod filmstrip;
@@ -91,6 +92,15 @@ struct Args {
     /// Start with the interactive debug console open.
     #[arg(long)]
     console: bool,
+
+    /// Serve a remote command channel while headless: `unix:<path>` or `tcp:<port>`.
+    ///
+    /// Connect with any terminal client (`nc -U /run/releste.sock`,
+    /// `nc 127.0.0.1 7778`) and you get the full console line editor: arrows,
+    /// Tab completion, Ctrl+R reverse search, Ctrl+W. The server owns the editor,
+    /// so no client binary is needed.
+    #[arg(long, value_name = "SPEC")]
+    commands: Option<String>,
 
     /// Simulate without a window, print a frame report, and exit.
     #[arg(long)]
@@ -355,6 +365,35 @@ fn run(args: &Args) -> anyhow::Result<()> {
     app.run()
 }
 
+/// Apply what a console line asked for, in headless mode.
+///
+/// The console parses; this function is the only place that touches engine state, which
+/// is what lets the same parser sit behind a socket.
+fn apply_headless_action(kernel: &mut Kernel, outcome: crate::console::Outcome, quit: &mut bool) {
+    let action = outcome.action;
+    if !outcome.output.is_empty() {
+        println!("{}", outcome.output);
+    }
+    if let Some(on) = action.overlay {
+        if let Some(service) = kernel.resolve_mut::<GameService>() {
+            service.debug_open = on;
+        }
+    }
+    if let Some(on) = action.pause {
+        if let Some(service) = kernel.resolve_mut::<GameService>() {
+            service.paused = on;
+        }
+    }
+    if let Some(ticks) = action.step {
+        for _ in 0..ticks {
+            kernel.tick();
+        }
+    }
+    if action.quit {
+        *quit = true;
+    }
+}
+
 /// Headless smoke test: run `--frames` ticks, print a report, exit.
 fn run_headless(
     args: &Args,
@@ -383,9 +422,36 @@ fn run_headless(
         Some(path) => Some(devtools::TraceWriter::create(path, map_name, paths.root())?),
         None => None,
     };
+    // Remote command channel: a plain terminal gets the full line editor because the
+    // server owns it (see `commands`). Only wired in headless mode, where there is no
+    // window to type into.
+    let server = match &args.commands {
+        Some(spec) => {
+            let server = commands::serve(spec)?;
+            println!("commands: {}", server.address);
+            Some(server)
+        }
+        None => None,
+    };
+    let mut console = crate::console::Console::new();
+    let mut quit = false;
     let started = Instant::now();
     let frames = args.frame_count();
     for tick in 1..=frames {
+        if let Some(server) = server.as_ref() {
+            for event in server.try_events() {
+                if commands::apply(&mut console, &event) {
+                    let outcome = console.submit();
+                    server.broadcast(&format!("{}\r\n", outcome.output));
+                    apply_headless_action(&mut kernel, outcome, &mut quit);
+                }
+                // Echo the edited line so a plain terminal client shows what it typed.
+                server.broadcast(&commands::redraw(&console));
+            }
+        }
+        if quit {
+            break;
+        }
         kernel.tick();
         if let Some(trace) = trace.as_mut() {
             if let Some(svc) = kernel.resolve::<GameService>() {
@@ -396,6 +462,9 @@ fn run_headless(
                 trace.write(&snap)?;
             }
         }
+    }
+    if let Some(server) = server.as_ref() {
+        server.stop();
     }
     let elapsed = started.elapsed();
     let traced = trace

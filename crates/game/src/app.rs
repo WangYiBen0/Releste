@@ -11,12 +11,12 @@ use anyhow::Context as _;
 use releste_kernel::Kernel;
 use releste_math::FIXED_DT;
 use releste_render::{GpuRenderer, GpuRendererConfig, SpriteBatch};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 #[cfg(target_os = "linux")]
 use winit::platform::x11::EventLoopBuilderExtX11 as _;
 use winit::window::{Window, WindowId};
@@ -73,9 +73,13 @@ pub struct GameApp {
     /// Open the `~` debug overlay as soon as the service exists (`--debug-overlay`).
     debug_overlay_at_boot: bool,
     /// Interactive debug console; it owns its input and output history.
-    console: crate::console::DebugConsole,
+    console: crate::console::Console,
     /// A fatal error accumulated during asynchronous phases such as screenshots; propagated by `run` after the event loop ends.
     fatal: Option<anyhow::Error>,
+    /// Modifier state, so the console can tell `Ctrl+R` from `r`.
+    modifiers: ModifiersState,
+    /// The console asked to quit; torn down after the current event.
+    exit_requested: bool,
 }
 
 impl GameApp {
@@ -121,8 +125,10 @@ impl GameApp {
             screenshot_saved: false,
             rendered: 0,
             debug_overlay_at_boot: false,
-            console: crate::console::DebugConsole::default(),
+            console: crate::console::Console::new(),
             fatal: None,
+            modifiers: ModifiersState::default(),
+            exit_requested: false,
         }
     }
 
@@ -272,27 +278,75 @@ impl GameApp {
             if !down {
                 return;
             }
-            match code {
-                KeyCode::Escape => self.console.toggle(),
-                KeyCode::Enter => {
-                    let result = self.console.submit();
-                    if let Some(on) = result.overlay {
-                        if let Some(kernel) = self.kernel.as_mut() {
-                            if let Some(service) = kernel.resolve_mut::<GameService>() {
-                                service.debug_open = on;
+            // Fish-style editing. Shift on the arrow keys is read as a modifier the line
+            // editor does not need, so every arrow does the same thing with or without it.
+            let alt = event.logical_key.to_text().is_none();
+            let ctrl = self.modifiers.control_key();
+            if self.console.is_searching() {
+                match code {
+                    KeyCode::Escape => self.console.search_cancel(),
+                    KeyCode::Enter => self.console.search_accept(),
+                    KeyCode::Backspace => {
+                        // Backspace in search drops the last query char and re-runs it.
+                        if let Some(query) = self.console.search_mut() {
+                            query.pop();
+                        }
+                        self.console.refresh_search();
+                    }
+                    _ => {
+                        if let Some(text) = event.logical_key.to_text() {
+                            for ch in text.chars() {
+                                self.console.search_push(ch);
                             }
                         }
                     }
-                    if result.close {
-                        self.console.toggle();
+                }
+                return;
+            }
+            match code {
+                KeyCode::Escape => self.console.toggle(),
+                KeyCode::Enter => {
+                    let outcome = self.console.submit();
+                    debug!(
+                        command = %outcome.command,
+                        ok = outcome.ok,
+                        line = self.console.input(),
+                        "console command"
+                    );
+                    self.apply_console_action(outcome.action);
+                }
+                KeyCode::Backspace => {
+                    if ctrl {
+                        self.console.delete_word_back();
+                    } else {
+                        self.console.backspace();
                     }
                 }
-                KeyCode::Backspace => self.console.backspace(),
+                KeyCode::Delete => self.console.delete(),
+                KeyCode::ArrowLeft if ctrl || alt => self.console.word_left(),
+                KeyCode::ArrowRight if ctrl || alt => self.console.word_right(),
+                KeyCode::ArrowLeft => self.console.left(),
+                KeyCode::ArrowRight => self.console.right(),
                 KeyCode::ArrowUp => self.console.previous(),
                 KeyCode::ArrowDown => self.console.next(),
+                KeyCode::Home => self.console.home(),
+                KeyCode::End => self.console.end(),
+                KeyCode::Tab => {
+                    self.console.complete();
+                    debug!(line = self.console.input(), "console completion");
+                    self.console.end();
+                }
+                KeyCode::KeyR if ctrl => self.console.start_search(),
+                KeyCode::KeyW if ctrl => self.console.delete_word_back(),
+                KeyCode::KeyU if ctrl => self.console.kill_to_start(),
+                KeyCode::KeyK if ctrl => self.console.kill_to_end(),
+                KeyCode::KeyA if ctrl => self.console.home(),
+                KeyCode::KeyE if ctrl => self.console.end(),
+                KeyCode::KeyC if ctrl => self.console.clear(),
+                KeyCode::KeyL if ctrl => self.console.clear(),
                 _ => {
                     if let Some(text) = event.logical_key.to_text() {
-                        self.console.text(text);
+                        self.console.insert(text);
                     }
                 }
             }
@@ -334,6 +388,46 @@ impl GameApp {
         } else {
             info!("resumed");
         }
+    }
+
+    /// Apply what a console line asked for.
+    ///
+    /// The console parses; the host owns engine state. Keeping the split here is what
+    /// lets the same parser run behind a socket with no window (see `--commands`).
+    fn apply_console_action(&mut self, action: crate::console::Action) {
+        if let Some(on) = action.overlay {
+            if let Some(service) = self.service_mut() {
+                service.debug_open = on;
+            }
+        }
+        if let Some(on) = action.pause {
+            if let Some(service) = self.service_mut() {
+                service.paused = on;
+            }
+        }
+        if let Some(ticks) = action.step {
+            // Stepping only means anything while paused: it advances the world without
+            // resuming real-time play, the same idea as vanilla's frame advance.
+            if let Some(kernel) = self.kernel.as_mut() {
+                for _ in 0..ticks {
+                    kernel.tick();
+                    self.ticks += 1;
+                }
+            }
+            info!(ticks, "stepped");
+        }
+        if action.close {
+            self.console.set_open(false);
+        }
+        if action.quit {
+            info!("quit requested from the console");
+            self.exit_requested = true;
+        }
+    }
+
+    /// Mutable handle to the game service, if the kernel is up.
+    fn service_mut(&mut self) -> Option<&mut GameService> {
+        self.kernel.as_mut()?.resolve_mut::<GameService>()
     }
 
     /// Re-read the settings layers when one of them changed, applying whatever differs.
@@ -612,8 +706,14 @@ impl ApplicationHandler for GameApp {
                     gpu.resize(size.width, size.height);
                 }
             }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } => self.on_key(&event),
-            WindowEvent::RedrawRequested => self.draw(event_loop),
+            WindowEvent::RedrawRequested => {
+                self.draw(event_loop);
+                if self.exit_requested {
+                    event_loop.exit();
+                }
+            }
             _ => {}
         }
     }

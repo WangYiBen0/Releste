@@ -32,6 +32,7 @@ image.workspace = true
 # User settings (settings.toml): persisted key bindings (stack spec 2: config uses toml).
 serde.workspace = true
 toml.workspace = true
+flume.workspace = true
 # Machine-readable output for `--trace` / `--script` / `--dump-map` (dev tools).
 serde_json.workspace = true
 
