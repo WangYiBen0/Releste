@@ -185,6 +185,8 @@ pub struct GpuRenderer {
     blit_bind_group: wgpu::BindGroup,
     /// The sampler the blit bind group references; kept for the same lifetime reason.
     blit_sampler: wgpu::Sampler,
+    /// The letterboxed game rect in NDC, rewritten each frame.
+    blit_rect_buffer: wgpu::Buffer,
 }
 
 impl GpuRenderer {
@@ -477,7 +479,24 @@ impl GpuRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
+        });
+        // The game rect in NDC, rewritten every frame from `camera.game_area`.
+        let blit_rect_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("blit-rect"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         let blit_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("blit-bind-group"),
@@ -490,6 +509,10 @@ impl GpuRenderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&blit_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: blit_rect_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -544,6 +567,7 @@ impl GpuRenderer {
             blit_pipeline,
             blit_bind_group,
             blit_sampler,
+            blit_rect_buffer,
         })
     }
 
@@ -861,6 +885,20 @@ impl GpuRenderer {
             // so nothing paints into the letterbox bars.
             let (gx, gy, gw, gh) = camera.game_area(self.viewport);
             pass.set_scissor_rect(gx, gy, gw, gh);
+            // The quad must cover the game rect, not the window: a full-window quad clipped
+            // by this scissor would sample only the middle slice of the world texture.
+            let vw = self.viewport.0.max(1) as f32;
+            let vh = self.viewport.1.max(1) as f32;
+            let ndc_x = |px: f32| px / vw * 2.0 - 1.0;
+            let ndc_y = |py: f32| 1.0 - py / vh * 2.0;
+            let rect = [
+                ndc_x(gx as f32),
+                ndc_y((gy + gh) as f32),
+                ndc_x((gx + gw) as f32),
+                ndc_y(gy as f32),
+            ];
+            self.queue
+                .write_buffer(&self.blit_rect_buffer, 0, bytemuck::cast_slice(&rect));
             pass.set_pipeline(&self.blit_pipeline);
             pass.set_bind_group(0, &self.blit_bind_group, &[]);
             pass.draw(0..3, 0..1);
@@ -1001,9 +1039,14 @@ struct BlitOut {
 @group(0) @binding(0) var t_world: texture_2d<f32>;
 @group(0) @binding(1) var s_world: sampler;
 
+// The letterboxed game rect, in NDC: (min_x, min_y, max_x, max_y).
+struct BlitRect {
+    rect: vec4<f32>,
+};
+@group(0) @binding(2) var<uniform> u_rect: BlitRect;
+
 @vertex
 fn vs_blit(@builtin(vertex_index) index: u32) -> BlitOut {
-    // Big triangle covering the clip rect passed via the scissor-free full quad.
     var positions = array<vec2<f32>, 3>(
         vec2<f32>(-1.0, -1.0),
         vec2<f32>(3.0, -1.0),
@@ -1011,8 +1054,16 @@ fn vs_blit(@builtin(vertex_index) index: u32) -> BlitOut {
     );
     var out: BlitOut;
     let p = positions[index];
-    out.clip_position = vec4<f32>(p, 0.0, 1.0);
-    // NDC (-1..1, y up) -> UV (0..1, y down).
+    // Cover the game rect exactly, not the whole window: a full-window quad clipped by
+    // the scissor would sample the middle slice of the world texture and magnify it.
+    let rect = u_rect.rect;
+    out.clip_position = vec4<f32>(
+        mix(rect.x, rect.z, (p.x + 1.0) * 0.5),
+        mix(rect.y, rect.w, (p.y + 1.0) * 0.5),
+        0.0,
+        1.0,
+    );
+    // Full 0..1 of the world texture across the rect, with y flipped.
     out.uv = vec2<f32>((p.x + 1.0) * 0.5, 1.0 - (p.y + 1.0) * 0.5);
     return out;
 }
