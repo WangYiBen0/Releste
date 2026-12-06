@@ -1285,6 +1285,32 @@ impl Session {
             self,
             &tex_size,
         );
+        // Vanilla `Autotiler.LevelBounds` holds one rectangle per level, in tile units
+        // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:128), and the autotiler runs on
+        // `mapData.TileBounds`, the union of every room. Both are derived here once.
+        let tile_px = sprites::TILE_PX as f32;
+        let room_tiles = |r: &Room| {
+            (
+                (r.bounds.x / tile_px).round() as i32,
+                (r.bounds.y / tile_px).round() as i32,
+                (r.bounds.w / tile_px).round() as i32,
+                (r.bounds.h / tile_px).round() as i32,
+            )
+        };
+        let level_bounds: Vec<(i32, i32, i32, i32)> =
+            self.doc.rooms.iter().map(room_tiles).collect();
+        let (min_x, min_y) = level_bounds
+            .iter()
+            .fold((0i32, 0i32), |acc, b| (acc.0.min(b.0), acc.1.min(b.1)));
+        let (max_x, max_y) = level_bounds.iter().fold((0i32, 0i32), |acc, b| {
+            (acc.0.max(b.0 + b.2), acc.1.max(b.1 + b.3))
+        });
+        let level_size = ((max_x - min_x).max(1) as u32, (max_y - min_y).max(1) as u32);
+        let level_origin = (room_tiles(room).0 - min_x, room_tiles(room).1 - min_y);
+        let level_bounds: Vec<(i32, i32, i32, i32)> = level_bounds
+            .iter()
+            .map(|b| (b.0 - min_x, b.1 - min_y, b.2, b.3))
+            .collect();
         push_tiles(
             &mut out,
             room,
@@ -1295,6 +1321,12 @@ impl Session {
                 tint: WHITE,
                 session: self,
                 tex_size: &tex_size,
+                // `SolidTiles` builds its grid with `paddingIgnoreOutOfLevel: true`
+                // (references/Celeste.exe.cs.d/Celeste/SolidTiles.cs:49).
+                behaviour: releste_map::autotiler::Behaviour::SOLID_ROOM,
+                level_bounds: &level_bounds,
+                level_origin,
+                level_size,
                 // M6: `fgtiles` replaces the solids' cells
                 // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:288-292).
                 covered_by: Some(&room.fg_scenery),
@@ -1314,6 +1346,13 @@ impl Session {
                 tint: WHITE,
                 session: self,
                 tex_size: &tex_size,
+                // `BackgroundTiles` passes `paddingIgnoreOutOfLevel: false`
+                // (references/Celeste.exe.cs.d/Celeste/BackgroundTiles.cs:14), which is what makes
+                // the bg layer pick `Padded` at a room edge where the solids pick `Center`.
+                behaviour: releste_map::autotiler::Behaviour::BACKGROUND_ROOM,
+                level_bounds: &level_bounds,
+                level_origin,
+                level_size,
                 // M6: `bgtiles` replaces the background's cells
                 // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:283-287).
                 covered_by: Some(&room.bg_scenery),
@@ -2197,6 +2236,44 @@ struct TileDrawCtx<'a> {
     /// references/Celeste.exe.cs.d/Celeste/SolidTiles.cs:23-45); visually every cell covered by a
     /// non-empty scenery entry must skip its base tile draw.
     covered_by: Option<&'a releste_map::Tileset>,
+    /// Vanilla `Autotiler.Behaviour` for this grid (`SolidTiles` and `BackgroundTiles` pass
+    /// different `paddingIgnoreOutOfLevel` values).
+    behaviour: releste_map::autotiler::Behaviour,
+    /// Vanilla `Autotiler.LevelBounds`: every room, in tile units.
+    level_bounds: &'a [(i32, i32, i32, i32)],
+    /// This room's tile offset inside the map-sized grid.
+    level_origin: (i32, i32),
+    /// Size, in tiles, of the map-sized grid the autotiler runs on.
+    level_size: (u32, u32),
+}
+
+/// Paste one room's tile grid into a map-sized grid at `origin`.
+///
+/// Cells outside the room stay `0` (empty), matching vanilla's `VirtualMap` initialised with
+/// `'0'` (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:97-99).
+fn merge_room_grid(
+    tiles: &releste_map::Tileset,
+    origin: (i32, i32),
+    level_size: (u32, u32),
+) -> releste_map::Tileset {
+    let mut merged = releste_map::Tileset::new(tiles.atlas.clone(), level_size.0, level_size.1);
+    for ty in 0..tiles.height {
+        for tx in 0..tiles.width {
+            let Some(value) = tiles.get(tx, ty) else {
+                continue;
+            };
+            if value == 0 {
+                continue;
+            }
+            let gx = origin.0 + tx as i32;
+            let gy = origin.1 + ty as i32;
+            if gx < 0 || gy < 0 {
+                continue;
+            }
+            merged.set(gx as u32, gy as u32, value);
+        }
+    }
+    merged
 }
 
 fn push_tiles(
@@ -2206,9 +2283,24 @@ fn push_tiles(
     defs: &releste_map::TilesetsDoc,
     ctx: TileDrawCtx<'_>,
 ) {
-    // Compute every tile's (col, row) once up front (position hash picks the variant;
-    // deterministic).
-    let coords = releste_map::autotiler::generate(tiles, defs);
+    // Vanilla autotiles the **whole level**, not one room: `LevelLoader` copies every
+    // `LevelData` into one `VirtualMap` sized `mapData.TileBounds`
+    // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:96-128) and calls `GenerateMap`
+    // once (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:280-293). Tiling a room in
+    // isolation is not equivalent: a wall continuing into the next room reads as "edge"
+    // here and "interior" in vanilla, and the 2-away padding probe then almost always
+    // leaves the single room -- exactly what `paddingIgnoreOutOfLevel` keys on.
+    //
+    // So paste this room into a map-sized grid at its tile offset, autotile that, and read
+    // this room's window back out.
+    let origin = ctx.level_origin;
+    let merged = merge_room_grid(tiles, origin, ctx.level_size);
+    let coords = releste_map::autotiler::generate_with_behavior(
+        &merged,
+        defs,
+        ctx.behaviour,
+        ctx.level_bounds,
+    );
 
     for ty in 0..tiles.height {
         for tx in 0..tiles.width {
@@ -2247,7 +2339,9 @@ fn push_tiles(
             let Some((tw, th)) = (ctx.tex_size)(atlas_id) else {
                 continue; // texture not uploaded (unconverted .data); load_atlas already warned
             };
-            let (col, row) = coords[(ty as usize) * (tiles.width as usize) + (tx as usize)];
+            let gx = (origin.0 + tx as i32).max(0) as u32;
+            let gy = (origin.1 + ty as i32).max(0) as u32;
+            let (col, row) = coords[(gy as usize) * (merged.width as usize) + (gx as usize)];
             // No mask matched: vanilla leaves that cell empty
             // (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`).
             if releste_map::autotiler::is_no_tile((col, row)) {
@@ -3305,6 +3399,10 @@ mod tests {
                 tint: WHITE,
                 session: &session,
                 tex_size: &size,
+                behaviour: releste_map::autotiler::Behaviour::SOLID_ROOM,
+                level_bounds: &[(0, 0, 2, 1)],
+                level_origin: (0, 0),
+                level_size: (2, 1),
                 covered_by: Some(&cover),
             },
         );
@@ -3328,11 +3426,107 @@ mod tests {
                 tint: WHITE,
                 session: &session,
                 tex_size: &size,
+                behaviour: releste_map::autotiler::Behaviour::SOLID_ROOM,
+                level_bounds: &[(0, 0, 2, 1)],
+                level_origin: (0, 0),
+                level_size: (2, 1),
                 covered_by: None,
             },
         );
         assert_eq!(full.len(), 2, "without the overlay both cells draw");
     }
+
+    /// A wall that continues from one room into the next must autotile as one wall.
+    ///
+    /// Vanilla builds a single `VirtualMap` for the whole level
+    /// (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:96-128) and autotiles it once, so a
+    /// tile at a room's edge sees its neighbour in the adjacent room. Autotiling per room
+    /// instead reads that neighbour as "out of grid" and turns every room boundary into a
+    /// wall end.
+    #[test]
+    fn a_wall_continues_across_a_room_seam() {
+        // The wall stops at the seam: the left room has tiles 0..3 on row 1, the right room
+        // has none. Per-room autotiling reads the clamp-to-edge rule as "the wall
+        // continues", so the seam tile renders as a wall interior instead of a wall end.
+        let mut left = releste_map::Tileset::new("Gameplay", 4, 4);
+        let right = releste_map::Tileset::new("Gameplay", 4, 4);
+        for x in 0..4 {
+            left.set(x, 1, 3);
+        }
+        let defs = seam_defs();
+        let bounds = [(0, 0, 4, 4), (4, 0, 4, 4)];
+
+        // The left room alone: its rightmost wall tile has no right neighbour.
+        let alone = merge_room_grid(&left, (0, 0), (4, 4));
+        let isolated = releste_map::autotiler::generate_with_behavior(
+            &alone,
+            &defs,
+            releste_map::autotiler::Behaviour::SOLID_ROOM,
+            &bounds[..1],
+        );
+        let isolated_edge = isolated[4];
+
+        // The same room merged into the level-sized grid: it now sees the right room.
+        let mut merged = merge_room_grid(&left, (0, 0), (8, 4));
+        let right_part = merge_room_grid(&right, (4, 0), (8, 4));
+        for y in 0..4 {
+            for x in 0..8 {
+                let value = right_part.get(x, y).unwrap_or(0);
+                if value != 0 {
+                    merged.set(x, y, value);
+                }
+            }
+        }
+        let joined = releste_map::autotiler::generate_with_behavior(
+            &merged,
+            &defs,
+            releste_map::autotiler::Behaviour::SOLID_ROOM,
+            &bounds,
+        );
+        let joined_edge = joined[8 + 3];
+        assert_ne!(
+            isolated_edge, joined_edge,
+            "per-room autotiling clamps the probe onto the tile itself and mistakes the wall \
+             end for an interior; the merged grid sees the empty neighbour room"
+        );
+        assert_eq!(
+            isolated_edge,
+            (0, 0),
+            "the isolated room thinks the wall goes on (clamped probe hits itself)"
+        );
+        assert_eq!(
+            joined_edge,
+            (0, 1),
+            "the merged grid sees nothing to the right, so the tile is a wall end"
+        );
+    }
+
+    /// Masks that tell a wall interior from a wall end, so the seam test has something to
+    /// compare.
+    fn seam_defs() -> releste_map::TilesetsDoc {
+        let mut defs = releste_map::TilesetsDoc::default();
+        defs.tilesets.insert(
+            "3".into(),
+            releste_map::TilesetDef {
+                path: "tilesets/test".into(),
+                masks: vec![
+                    releste_map::MaskEntry {
+                        mask: [2, 2, 2, 1, 1, 1, 2, 2, 2],
+                        tiles: vec![(0, 0)],
+                        sprites: Vec::new(),
+                    },
+                    releste_map::MaskEntry {
+                        mask: [2; 9],
+                        tiles: vec![(0, 1)],
+                        sprites: Vec::new(),
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        defs
+    }
+
     /// Build a `parallax` backdrop.
     fn parallax_bd(x: f32, y: f32, scroll: (f32, f32), loops: (bool, bool)) -> Backdrop {
         let mut bd = Backdrop::new("parallax");

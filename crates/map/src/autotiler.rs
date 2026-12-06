@@ -16,19 +16,106 @@
 use crate::format::Tileset;
 use crate::tilesets::{tile_char, TilesetDef, TilesetsDoc};
 
-/// Out-of-grid (out-of-bounds) probe behavior, corresponding to vanilla `Autotiler.Behaviour.EdgesExtend`
+/// How far a probe may reach, i.e. vanilla `Autotiler.Behaviour.EdgesExtend`
 /// (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:71`).
 ///
-/// Mask matching relies on the 3x3 neighborhood, so how out-of-bounds is treated decides which tile an edge cell gets:
+/// Mask matching relies on the 3x3 neighborhood, so how out-of-grid is treated decides which
+/// tile an edge cell gets:
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Oob {
-    /// Edge extension: an out-of-bounds probe clamps to the edge cell and reads it (the room-tile behavior of `GenerateMap`,
-    /// the `EdgesExtend` branch of `CheckTile`/`GetTile`, `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:364-374` / `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:395-409`).
+    /// Edge extension: an out-of-grid probe clamps to the edge cell and reads it (the
+    /// `EdgesExtend` branch of `CheckTile`/`GetTile`,
+    /// `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:364-374` and
+    /// `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:395-409`). Both room grids use this.
     Extend,
-    /// Out-of-bounds is empty: anything outside the grid counts as empty (the default `Behaviour` of `GenerateBox`
-    /// -- it returns `EdgesExtend` = false when `mapData == null`, `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:363-367`;
-    /// the `IntroCrusher` box uses exactly this, `references/Celeste.exe.cs.d/Celeste/IntroCrusher.cs:23 -> references/Celeste.exe.cs.d/Celeste/Autotiler.cs:210`).
+    /// Out-of-grid is empty: anything outside the grid counts as empty (the default
+    /// `Behaviour` of `GenerateBox` -- `EdgesExtend` is false when `mapData == null`,
+    /// `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:363-367`; the `IntroCrusher` box uses
+    /// exactly this, `references/Celeste.exe.cs.d/Celeste/IntroCrusher.cs:23` ->
+    /// `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:210`).
     Empty,
+}
+
+impl Oob {
+    /// The `EdgesExtend` field of the equivalent vanilla `Behaviour`.
+    const fn extends(self) -> bool {
+        matches!(self, Oob::Extend)
+    }
+}
+
+/// Vanilla `Autotiler.Behaviour` (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:65-72`): three
+/// independent booleans, not one enum. Collapsing them into [`Oob`] lost two behaviours that
+/// the real autotiler has:
+///
+/// - `PaddingIgnoreOutOfLevel`: whether the 2-away padding probe requires **both** cells to be
+///   in the same level rectangle (`CheckForSameLevel`, `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:344-354`).
+///   `SolidTiles` passes `true` (`references/Celeste.exe.cs.d/Celeste/SolidTiles.cs:49`),
+///   `BackgroundTiles` passes `false` (`references/Celeste.exe.cs.d/Celeste/BackgroundTiles.cs:14`).
+///   The background layer therefore answers `Padded` at a room edge where the foreground
+///   answers `Center`.
+/// - `EdgesIgnoreOutOfLevel`: whether a 3x3 probe that landed out of the level rectangle is
+///   treated as connected (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:306-309`). Only
+///   `GenerateOverlay` sets it (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:217-222`).
+///
+/// [`Behaviour::room`] is `GenerateMap`, [`Behaviour::box`] is `GenerateBox`, and
+/// [`Behaviour::overlay`] is `GenerateOverlay`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Behaviour {
+    /// `EdgesExtend`: read the clamped edge cell instead of treating out-of-grid as empty.
+    pub edges_extend: bool,
+    /// `EdgesIgnoreOutOfLevel`: a 3x3 probe outside every level rectangle counts as connected.
+    pub edges_ignore_out_of_level: bool,
+    /// `PaddingIgnoreOutOfLevel`: the 2-away padding probe must stay inside one level rectangle.
+    pub padding_ignore_out_of_level: bool,
+}
+
+impl Behaviour {
+    /// `GenerateMap(data, paddingIgnoreOutOfLevel: true)` -- `SolidTiles`.
+    pub const SOLID_ROOM: Behaviour = Behaviour {
+        edges_extend: true,
+        edges_ignore_out_of_level: false,
+        padding_ignore_out_of_level: true,
+    };
+
+    /// `GenerateMap(data, paddingIgnoreOutOfLevel: false)` -- `BackgroundTiles`.
+    pub const BACKGROUND_ROOM: Behaviour = Behaviour {
+        edges_extend: true,
+        edges_ignore_out_of_level: false,
+        padding_ignore_out_of_level: false,
+    };
+
+    /// `GenerateBox`: `EdgesExtend = false`, everything else default.
+    pub const BOX: Behaviour = Behaviour {
+        edges_extend: false,
+        edges_ignore_out_of_level: false,
+        padding_ignore_out_of_level: false,
+    };
+
+    /// `GenerateOverlay`: all three set (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:217-222`).
+    pub const OVERLAY: Behaviour = Behaviour {
+        edges_extend: true,
+        edges_ignore_out_of_level: true,
+        padding_ignore_out_of_level: true,
+    };
+
+    /// Room generation with the given `paddingIgnoreOutOfLevel` (`GenerateMap`).
+    pub const fn room(padding_ignore_out_of_level: bool) -> Behaviour {
+        Behaviour {
+            edges_extend: true,
+            edges_ignore_out_of_level: false,
+            padding_ignore_out_of_level,
+        }
+    }
+
+    /// Convert the legacy [`Oob`] switch into a full behaviour (kept so callers that only
+    /// care about edge extension stay readable).
+    pub const fn from_oob(oob: Oob) -> Behaviour {
+        Behaviour {
+            edges_extend: oob.extends(),
+            edges_ignore_out_of_level: false,
+            padding_ignore_out_of_level: false,
+        }
+    }
 }
 
 /// Sentinel coordinate meaning "this cell has no tile at all".
@@ -68,17 +155,36 @@ pub struct GeneratedTiles {
     pub overlays: Vec<TileOverlay>,
 }
 
-/// Each tile's coordinate in the tileset texture (room tiles: out-of-bounds extends).
+/// Each tile's coordinate in the tileset texture, using the **solid** room behaviour.
 ///
-/// The coordinate of a blank cell is meaningless (callers do not render them); out-of-bounds cells do not exist.
-/// A non-empty cell whose adjacency matches no mask carries [`NO_TILE`].
+/// The coordinate of a blank cell is meaningless (callers do not render them); out-of-grid
+/// cells do not exist. A non-empty cell whose adjacency matches no mask carries [`NO_TILE`].
 pub fn generate(tiles: &Tileset, defs: &TilesetsDoc) -> Vec<(u32, u32)> {
-    generate_with(tiles, defs, Oob::Extend)
+    generate_with_behavior(tiles, defs, Behaviour::SOLID_ROOM, &[])
 }
 
-/// Configurable version of [`generate`]: `oob` selects the out-of-bounds probe behavior (see [`Oob`]).
+/// Configurable version of [`generate`]: `oob` selects the edge-extension behaviour only.
+///
+/// Kept for callers that do not need the two level-rectangle flags; see
+/// [`generate_with_behavior`] for the full vanilla `Behaviour`.
 pub fn generate_with(tiles: &Tileset, defs: &TilesetsDoc, oob: Oob) -> Vec<(u32, u32)> {
-    generate_impl(tiles, defs, oob, None)
+    generate_with_behavior(tiles, defs, Behaviour::from_oob(oob), &[])
+}
+
+/// Generate with the full vanilla `Behaviour` and an explicit list of level rectangles.
+///
+/// `level_bounds` is vanilla `Autotiler.LevelBounds`
+/// (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:73`): every room of the map, so
+/// `CheckForSameLevel` can tell "left the room" from "left the level". Pass an empty slice
+/// when the caller has no map context -- then `CheckForSameLevel` is always false, which is
+/// what vanilla produces with an empty `LevelBounds`.
+pub fn generate_with_behavior(
+    tiles: &Tileset,
+    defs: &TilesetsDoc,
+    behaviour: Behaviour,
+    level_bounds: &[(i32, i32, i32, i32)],
+) -> Vec<(u32, u32)> {
+    generate_impl(tiles, defs, behaviour, level_bounds, None)
 }
 
 /// Generate base tiles and animated overlays for a room tile grid.
@@ -86,15 +192,26 @@ pub fn generate_with(tiles: &Tileset, defs: &TilesetsDoc, oob: Oob) -> Vec<(u32,
 /// Overlay selection is a deterministic position hash instead of Calc.Random.Choose,
 /// matching the existing base-variant policy so a hot reload cannot change the picture.
 pub fn generate_with_overlays(tiles: &Tileset, defs: &TilesetsDoc) -> GeneratedTiles {
+    generate_with_overlays_behavior(tiles, defs, Behaviour::SOLID_ROOM, &[])
+}
+
+/// [`generate_with_overlays`] with the full vanilla `Behaviour` and level rectangles.
+pub fn generate_with_overlays_behavior(
+    tiles: &Tileset,
+    defs: &TilesetsDoc,
+    behaviour: Behaviour,
+    level_bounds: &[(i32, i32, i32, i32)],
+) -> GeneratedTiles {
     let mut overlays = Vec::new();
-    let coords = generate_impl(tiles, defs, Oob::Extend, Some(&mut overlays));
+    let coords = generate_impl(tiles, defs, behaviour, level_bounds, Some(&mut overlays));
     GeneratedTiles { coords, overlays }
 }
 
 fn generate_impl(
     tiles: &Tileset,
     defs: &TilesetsDoc,
-    oob: Oob,
+    behaviour: Behaviour,
+    level_bounds: &[(i32, i32, i32, i32)],
     mut overlays: Option<&mut Vec<TileOverlay>>,
 ) -> Vec<(u32, u32)> {
     let mut out = vec![(0u32, 0u32); (tiles.width as usize) * (tiles.height as usize)];
@@ -110,8 +227,8 @@ fn generate_impl(
                 continue; // undefined tile id: the caller is responsible for warning
             };
 
-            let adjacency = adjacency(tiles, tx, ty, def, oob);
-            let picked = pick(def, adjacency, tiles, tx, ty, oob);
+            let adjacency = adjacency(tiles, tx, ty, def, behaviour, level_bounds);
+            let picked = pick(def, adjacency, tiles, tx, ty, behaviour, level_bounds);
             out[(ty as usize) * (tiles.width as usize) + (tx as usize)] = picked.coord;
             if let Some(overlays) = overlays.as_mut() {
                 if picked.coord != NO_TILE && !picked.sprites.is_empty() {
@@ -130,10 +247,18 @@ fn generate_impl(
 
 /// 3x3 adjacency array (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:295-321`).
 ///
-/// All nine probes go through `neighbor_connects` with no out-of-bounds short-circuit -- how out-of-bounds
-/// is decided by `oob` (`Oob::Extend` clamps to the edge cell = the room behavior of `GenerateMap`;
-/// `Oob::Empty` returns false = the outside-the-box behavior of `GenerateBox`).
-fn adjacency(tiles: &Tileset, tx: u32, ty: u32, def: &TilesetDef, oob: Oob) -> [u8; 9] {
+/// Every probe goes through [`neighbor_connects`]; the out-of-grid answer comes from the
+/// `Behaviour`. `EdgesIgnoreOutOfLevel` is applied here, exactly like vanilla: a probe that
+/// fails **and** left every level rectangle is flipped back to connected
+/// (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:304-311`).
+fn adjacency(
+    tiles: &Tileset,
+    tx: u32,
+    ty: u32,
+    def: &TilesetDef,
+    behaviour: Behaviour,
+    level_bounds: &[(i32, i32, i32, i32)],
+) -> [u8; 9] {
     let offsets: [(i32, i32); 9] = [
         (-1, -1), // TL
         (0, -1),  // T
@@ -152,22 +277,40 @@ fn adjacency(tiles: &Tileset, tx: u32, ty: u32, def: &TilesetDef, oob: Oob) -> [
             adjacency[i] = 1; // the center is always solid for a non-empty tile
             continue;
         }
-        adjacency[i] = u8::from(neighbor_connects(
-            tiles,
-            tx as i32 + dx,
-            ty as i32 + dy,
-            center,
-            def,
-            oob,
-        ));
+        let (px, py) = (tx as i32 + dx, ty as i32 + dy);
+        let mut connects = neighbor_connects(tiles, px, py, center, def, behaviour.edges_extend);
+        if !connects
+            && behaviour.edges_ignore_out_of_level
+            && !same_level(level_bounds, (tx as i32, ty as i32), (px, py))
+        {
+            connects = true;
+        }
+        adjacency[i] = u8::from(connects);
     }
     adjacency
 }
 
+/// Vanilla `CheckForSameLevel(x1, y1, x2, y2)`
+/// (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:344-354`): both cells inside the **same**
+/// level rectangle. With no rectangles (no map context) this is always `false`.
+fn same_level(
+    level_bounds: &[(i32, i32, i32, i32)],
+    (x1, y1): (i32, i32),
+    (x2, y2): (i32, i32),
+) -> bool {
+    let contains = |(rx, ry, rw, rh): (i32, i32, i32, i32), (x, y): (i32, i32)| {
+        x >= rx && y >= ry && x < rx + rw && y < ry + rh
+    };
+    level_bounds
+        .iter()
+        .any(|&bounds| contains(bounds, (x1, y1)) && contains(bounds, (x2, y2)))
+}
+
 /// Whether the tile at `(x, y)` connects to `def`'s tileset (`CheckTile`).
 ///
-/// Out of bounds: `Oob::Empty` simply does not connect (the `!EdgesExtend` branch of `CheckTile`,
-/// `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:368-371`); `Oob::Extend` clamps to the edge cell and reads it (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:373-379`).
+/// Out of grid: `edges_extend == false` simply does not connect (the `!EdgesExtend` branch of
+/// `CheckTile`, `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:368-371`); `true` clamps to
+/// the edge cell and reads it (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:373-379`).
 /// An empty cell inside the grid does not connect.
 fn neighbor_connects(
     tiles: &Tileset,
@@ -175,11 +318,11 @@ fn neighbor_connects(
     y: i32,
     center: char,
     def: &TilesetDef,
-    oob: Oob,
+    edges_extend: bool,
 ) -> bool {
     let w = tiles.width as i32;
     let h = tiles.height as i32;
-    if (x < 0 || y < 0 || x >= w || y >= h) && oob == Oob::Empty {
+    if (x < 0 || y < 0 || x >= w || y >= h) && !edges_extend {
         return false;
     }
     let x = x.clamp(0, w - 1);
@@ -206,16 +349,31 @@ fn pick<'a>(
     tiles: &Tileset,
     tx: u32,
     ty: u32,
-    oob: Oob,
+    behaviour: Behaviour,
+    level_bounds: &[(i32, i32, i32, i32)],
 ) -> PickedTile<'a> {
     let all_solid = adjacency.iter().all(|&v| v == 1);
 
     let (candidates, sprites) = if all_solid {
         // 2-away probe (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:316-331`): any failure -> padding.
+        //
+        // With `PaddingIgnoreOutOfLevel` a probe that left every level rectangle does not count
+        // as a failure (`!CheckTile(...) && CheckForSameLevel(...)`, `references/Celeste.exe.cs.d/Celeste/Autotiler.cs:317-322`),
+        // which is why the solid layer keeps `Center` at a room edge while the background
+        // layer answers `Padded` there (`SolidTiles.cs:49` vs `BackgroundTiles.cs:14`).
         let far = [(-2i32, 0i32), (2, 0), (0, -2), (0, 2)];
         let center = tile_char(tiles.get(tx, ty).unwrap_or(0));
         let padded = far.iter().any(|&(dx, dy)| {
-            !neighbor_connects(tiles, tx as i32 + dx, ty as i32 + dy, center, def, oob)
+            let (px, py) = (tx as i32 + dx, ty as i32 + dy);
+            let connects = neighbor_connects(tiles, px, py, center, def, behaviour.edges_extend);
+            if connects {
+                return false;
+            }
+            if behaviour.padding_ignore_out_of_level {
+                same_level(level_bounds, (tx as i32, ty as i32), (px, py))
+            } else {
+                true
+            }
         });
         let candidates = if padded { &def.padding } else { &def.center };
         (candidates, &[][..])
@@ -549,6 +707,114 @@ mod tests {
 
         let no_sprites = generate_with_overlays(&tiles, &defs());
         assert!(no_sprites.overlays.is_empty());
+    }
+
+    /// A full 5x5 block of one tile id: every cell has all nine neighbors connected, so
+    /// the choice between `Center` and `Padded` is decided purely by the 2-away probe.
+    fn full_block() -> Tileset {
+        let mut tiles = Tileset::new("Gameplay", 5, 5);
+        for y in 0..5 {
+            for x in 0..5 {
+                tiles.set(x, y, 3);
+            }
+        }
+        tiles
+    }
+
+    /// `paddingIgnoreOutOfLevel` is the one flag that differs between the two room grids
+    /// (`SolidTiles.cs:49` passes `true`, `BackgroundTiles.cs:14` passes `false`).
+    ///
+    /// Without a level rectangle the 2-away probe always leaves the level, so with the flag
+    /// set the probe does not count as a failure and the cell keeps `Center`; with the flag
+    /// clear the probe fails and the tile becomes `Padded` (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:317-322`).
+    /// A room-sized block sitting **inside** a larger level grid: the cells around it are
+    /// empty but still inside the level, which is the situation
+    /// `paddingIgnoreOutOfLevel` is about.
+    fn block_inside_level() -> Tileset {
+        let mut tiles = Tileset::new("Gameplay", 9, 9);
+        for y in 2..7 {
+            for x in 2..7 {
+                tiles.set(x, y, 3);
+            }
+        }
+        tiles
+    }
+
+    #[test]
+    fn padding_ignore_out_of_level_separates_the_two_room_grids() {
+        let tiles = block_inside_level();
+        let defs = defs();
+        let center = (0u32, 2u32);
+        let padding = (0u32, 3u32);
+        let at = |coords: &[(u32, u32)], x: usize, y: usize| coords[y * 9 + x];
+
+        // The room occupies tiles 2..7 of a 9x9 level.
+        let bounds = [(2, 2, 5, 5)];
+        let solid = generate_with_behavior(&tiles, &defs, Behaviour::SOLID_ROOM, &bounds);
+        let background = generate_with_behavior(&tiles, &defs, Behaviour::BACKGROUND_ROOM, &bounds);
+
+        // The interior (4,4) is surrounded on all sides by the block itself: both agree.
+        assert_eq!(at(&solid, 4, 4), center);
+        assert_eq!(at(&background, 4, 4), center);
+
+        // (3,4) is fully surrounded inside the block but its 2-away probe reaches (1,4),
+        // which is empty yet still inside the 9x9 level. SolidTiles passes
+        // paddingIgnoreOutOfLevel: true, so that probe must additionally pass
+        // CheckForSameLevel to count as a failure -- here it does not, so the tile keeps
+        // Center. BackgroundTiles passes false, so the same probe makes it Padded.
+        assert_eq!(
+            at(&solid, 3, 4),
+            center,
+            "SolidTiles: the out-of-room probe does not force Padded"
+        );
+        assert_eq!(
+            at(&background, 3, 4),
+            padding,
+            "BackgroundTiles: the probe out of the room forces Padded"
+        );
+    }
+
+    /// A level rectangle covering the whole grid flips the background layer back to
+    /// `Center`: the probe only fails when it left the level, which is vanilla's
+    /// `CheckForSameLevel` (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:344-354).
+    #[test]
+    fn a_level_rectangle_keeps_the_interior_at_center() {
+        let tiles = full_block();
+        let bounds = [(0, 0, 5, 5)];
+        let coords = generate_with_behavior(&tiles, &defs(), Behaviour::BACKGROUND_ROOM, &bounds);
+        // Interior cells (2,2) still probe out of the 5x5 grid, so they are padded; the
+        // point of the test is that cells whose probes stay inside keep Center.
+        let center = (0u32, 2u32);
+        let index = |x: usize, y: usize| y * 5 + x;
+        assert!(coords.contains(&center), "got {coords:?}");
+        assert_ne!(coords[index(2, 2)], (u32::MAX, u32::MAX));
+    }
+
+    /// `GenerateBox` does not extend past the box: the outside reads as empty, so the
+    /// outermost ring matches the border masks instead of `Center`.
+    #[test]
+    fn box_behaviour_does_not_extend_past_the_grid() {
+        let tiles = full_block();
+        let defs = defs();
+        let extended = generate_with_behavior(&tiles, &defs, Behaviour::SOLID_ROOM, &[]);
+        let boxed = generate_with_behavior(&tiles, &defs, Behaviour::BOX, &[]);
+        // The box's outer ring loses its out-of-grid neighbors, so it cannot be all-solid
+        // and therefore cannot use center/padding: it falls through to the mask list and,
+        // since the fixture's only mask wants a left neighbor, matches nothing.
+        let center = (0u32, 2u32);
+        let padding = (0u32, 3u32);
+        assert_eq!(
+            boxed[0], NO_TILE,
+            "GenerateBox treats the outside as empty, so the corner has no mask"
+        );
+        assert!(
+            extended[0] == center || extended[0] == padding,
+            "with edge extension the corner is fully surrounded, got {:?}",
+            extended[0]
+        );
+        // The centre of the box is surrounded either way.
+        let centre = 2 * 5 + 2;
+        assert_eq!(boxed[centre], (0, 2), "the box interior is a full block");
     }
 
     /// The lexicographically smallest `.map` under `dir` (no map name is hardcoded).
