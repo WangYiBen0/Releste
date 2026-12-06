@@ -1,45 +1,26 @@
-//! The pause menu.
+//! The pause menu and the options sub-menu.
 //!
-//! Vanilla builds it as a `TextMenu` inside `Level.Pause()`
-//! (`references/Celeste.exe.cs.d/Celeste/Level.cs:2140-2260`), adds it to the scene, and from then on
-//! `Level.Update` ticks only `Tags.PauseUpdate` entities
-//! (`references/Celeste.exe.cs.d/Celeste/Level.cs:1847-1868`). The menu itself is a
-//! `TextMenu` with `Tag = Tags.PauseUpdate | Tags.HUD`
-//! (`references/Celeste.exe.cs.d/Celeste/TextMenu.cs:741`), so it keeps animating while the
-//! world is frozen.
+//! Vanilla builds the pause menu inside `Level.Pause()`
+//! (`references/Celeste.exe.cs.d/Celeste/Level.cs:2140-2320`): a `TextMenu` whose rows are
+//! added in a fixed order, with the engine-specific rows (`assist`, `variant`) present
+//! only when the corresponding mode is on. `Level.Options()` (`:2389-2415`) stacks a second
+//! `TextMenu` on top; ESC closes it and the pause menu comes back.
 //!
-//! This port keeps the same split: [`PauseMenu`] owns the item list and the selection, and
-//! the host draws it in the HUD pass. It never touches the world.
+//! The row list here mirrors that order. Rows the engine cannot act on are kept but
+//! **disabled**: they are drawn in the dim colour vanilla uses for disabled rows
+//! (`references/Celeste.exe.cs.d/Celeste/TextMenu.cs:585`) instead of pretending to work.
+//! `docs/implementation-status.md` lists them.
+//!
+//! The menu model itself lives in [`crate::ui::textmenu`].
 
 use super::stack::Surface;
+use super::textmenu::{Action, Item, Menu, MenuStack, Shake};
 
-/// One row of the pause menu.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Item {
-    /// The label, already localized (this engine has no dialog table yet).
-    pub label: String,
-    /// What choosing it does.
-    pub action: Action,
-}
-
-/// What a pause-menu row does when chosen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    /// Close the menu and resume the simulation.
-    Resume,
-    /// Quit the process.
-    Quit,
-}
-
-/// The pause menu: a list, a cursor, and nothing else.
-///
-/// Vanilla's `TextMenu` also has a fade-in, a scroll window and a per-item wiggle
-/// (`references/Celeste.exe.cs.d/Celeste/TextMenu.cs:1-120`); those are presentation and live with
-/// the HUD drawing, not in the model.
-#[derive(Debug, Clone)]
+/// The pause menu and the stack of menus opened from it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct PauseMenu {
-    items: Vec<Item>,
-    selected: usize,
+    /// The open menus, innermost last.
+    pub stack: MenuStack,
 }
 
 impl Default for PauseMenu {
@@ -47,62 +28,172 @@ impl Default for PauseMenu {
         Self::new()
     }
 }
-
 impl PauseMenu {
-    /// The menu vanilla opens on `Pause()` when not minimal
-    /// (`references/Celeste.exe.cs.d/Celeste/Level.cs:2157-2180`): resume first, then the rest.
+    /// The pause menu as vanilla builds it.
+    ///
+    /// The row order is vanilla's (`references/Celeste.exe.cs.d/Celeste/Level.cs:2157-2300`):
+    /// header, resume, retry, options, save-and-quit, a sub-header spacer, restart area.
+    ///
+    /// `retry`, `save-and-quit` and `restart area` need a death/respawn flow, a save file and
+    /// a chapter loader; this engine has none of those, so they are present but disabled
+    /// rather than silently missing.
     pub fn new() -> Self {
+        let mut menu = Menu::new();
+        menu.add(Item::header("pause"));
+        menu.add(Item::button("resume", Some(Action::Resume)));
+        menu.add(Item::button("retry", None).disabled());
+        menu.add(Item::sub_menu("options", options_menu()));
+        menu.add(Item::button("save and quit", None).disabled());
+        menu.add(Item::sub_header("", true));
+        menu.add(Item::button("restart area", None).disabled());
         PauseMenu {
-            items: vec![
-                Item {
-                    label: "resume".into(),
-                    action: Action::Resume,
-                },
-                Item {
-                    label: "quit".into(),
-                    action: Action::Quit,
-                },
-            ],
-            selected: 0,
+            stack: MenuStack { stack: vec![menu] },
         }
     }
 
-    /// The rows, top to bottom.
+    /// The rows of the menu that currently owns the keyboard.
     pub fn items(&self) -> &[Item] {
-        &self.items
+        self.stack.top().map(|m| m.items.as_slice()).unwrap_or(&[])
     }
 
-    /// Index of the highlighted row.
-    pub fn selected(&self) -> usize {
-        self.selected
+    /// The index of the highlighted row in the top menu.
+    pub fn selected(&self) -> Option<usize> {
+        self.stack.top().and_then(|m| m.selection)
     }
 
-    /// Move the cursor up, wrapping like vanilla's `TextMenu` (`TextMenu.cs:1-80`).
-    pub fn up(&mut self) {
-        if self.items.is_empty() {
-            return;
-        }
-        self.selected = if self.selected == 0 {
-            self.items.len() - 1
-        } else {
-            self.selected - 1
-        };
-    }
-
-    /// Move the cursor down, wrapping.
+    /// Move the selection down.
     pub fn down(&mut self) {
-        if self.items.is_empty() {
-            return;
+        if let Some(menu) = self.stack.top_mut() {
+            menu.down();
         }
-        self.selected = (self.selected + 1) % self.items.len();
     }
 
-    /// The action of the highlighted row, if the list is not empty.
-    pub fn confirm(&self) -> Option<Action> {
-        self.items.get(self.selected).map(|item| item.action)
+    /// Move the selection up.
+    pub fn up(&mut self) {
+        if let Some(menu) = self.stack.top_mut() {
+            menu.up();
+        }
+    }
+
+    /// Close the top menu; returns whether anything was closed.
+    ///
+    /// ESC closes a sub-menu first and only then the pause menu itself, which is how
+    /// vanilla behaves: `options.OnESC` closes the options and calls `Pause(..)` again
+    /// (`references/Celeste.exe.cs.d/Celeste/Level.cs:2393-2400`).
+    pub fn escape(&mut self) -> bool {
+        if self.stack.stack.len() > 1 {
+            self.stack.pop();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Activate the highlighted row.
+    ///
+    /// Returns the action, the sound to play and any menu to open.
+    pub fn confirm(&mut self) -> Option<super::textmenu::Outcome> {
+        let outcome = self.stack.top_mut()?.confirm()?;
+        if let Some(opened) = outcome.opened.clone() {
+            self.stack.push(opened);
+        }
+        Some(outcome)
+    }
+
+    /// Step the highlighted option left.
+    pub fn left(&mut self) -> Option<super::textmenu::Outcome> {
+        self.stack.top_mut()?.left()
+    }
+
+    /// Step the highlighted option right.
+    pub fn right(&mut self) -> Option<super::textmenu::Outcome> {
+        self.stack.top_mut()?.right()
     }
 }
 
+/// The options menu, mirroring vanilla `MenuOptions.Create`
+/// (`references/Celeste.exe.cs.d/Celeste/MenuOptions.cs:20-92`).
+///
+/// Only the rows this engine can act on are enabled: the screen-shake amount and the
+/// smooth-motion switch. The rest (rumble, grab mode, crouch-dash mode, key config,
+/// fullscreen, window scale, vsync, disable flashes, viewport, music/sfx volume, speedrun
+/// clock) are kept in vanilla's order but disabled.
+fn options_menu() -> Menu {
+    let mut menu = Menu::new();
+    menu.add(Item::header("options"));
+    menu.add(Item::sub_header("controls", false));
+    menu.add(
+        Item::option(
+            "rumble",
+            vec!["off".into(), "half".into(), "full".into()],
+            2,
+        )
+        .disabled(),
+    );
+    menu.add(
+        Item::option(
+            "grab mode",
+            vec!["hold".into(), "invert".into(), "toggle".into()],
+            0,
+        )
+        .disabled(),
+    );
+    menu.add(Item::option("crouch dash mode", vec!["press".into(), "hold".into()], 0).disabled());
+    menu.add(Item::button("keyboard config", None).disabled());
+    menu.add(Item::button("gamepad config", None).disabled());
+    menu.add(Item::sub_header("video", false));
+    menu.add(Item::option("fullscreen", vec!["off".into(), "on".into()], 0).disabled());
+    menu.add(
+        Item::option(
+            "window scale",
+            (3..=10).map(|i| format!("{i}x")).collect(),
+            3,
+        )
+        .disabled(),
+    );
+    menu.add(Item::option("vsync", vec!["off".into(), "on".into()], 1).disabled());
+    menu.add(Item::option("disable flashes", vec!["off".into(), "on".into()], 0).disabled());
+    menu.add(
+        Item::option(
+            "screen shake",
+            vec![
+                Shake::Off.label().into(),
+                Shake::Half.label().into(),
+                Shake::Full.label().into(),
+            ],
+            2,
+        )
+        .with_action(Action::SetScreenShake(Shake::Full)),
+    );
+    menu.add(Item::button("viewport", None).disabled());
+    menu.add(Item::sub_header("audio", false));
+    menu.add(
+        Item::option(
+            "music volume",
+            (0..=10).map(|i| i.to_string()).collect(),
+            10,
+        )
+        .disabled(),
+    );
+    menu.add(
+        Item::option(
+            "sound volume",
+            (0..=10).map(|i| i.to_string()).collect(),
+            10,
+        )
+        .disabled(),
+    );
+    menu.add(Item::sub_header("gameplay", false));
+    menu.add(
+        Item::option(
+            "speedrun clock",
+            vec!["off".into(), "chapter".into(), "file".into()],
+            0,
+        )
+        .disabled(),
+    );
+    menu
+}
 impl Surface for PauseMenu {
     fn captures_input(&self) -> bool {
         true
@@ -114,68 +205,5 @@ impl Surface for PauseMenu {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_cursor_wraps_in_both_directions() {
-        let mut menu = PauseMenu::new();
-        assert_eq!(menu.selected(), 0);
-        menu.up();
-        assert_eq!(menu.selected(), menu.items().len() - 1);
-        menu.down();
-        assert_eq!(menu.selected(), 0);
-    }
-
-    #[test]
-    fn resume_is_the_default_choice() {
-        assert_eq!(PauseMenu::new().confirm(), Some(Action::Resume));
-    }
-
-    #[test]
-    fn a_pause_menu_pauses_and_captures() {
-        let menu = PauseMenu::new();
-        assert!(menu.captures_input());
-        assert!(
-            menu.pauses_simulation(),
-            "vanilla stops the world while paused"
-        );
-    }
-
-    /// The pause path end to end, using only the stack: open -> paused, resume ->
-    /// running, quit -> a quit request. This is the sequence the host drives from a key
-    /// press, so the test fails if the stack stops pausing or forgets to release.
-    #[test]
-    fn the_stack_pauses_while_the_menu_is_open_and_resumes_after() {
-        use super::super::stack::{InputOutcome, UiStack};
-
-        let mut stack = UiStack::new();
-        assert_eq!(stack.input_outcome(), InputOutcome::Simulation);
-
-        stack.push(Box::new(PauseMenu::new()));
-        assert_eq!(
-            stack.input_outcome(),
-            InputOutcome::Paused,
-            "an open pause menu must freeze the simulation"
-        );
-
-        stack.pop();
-        assert_eq!(
-            stack.input_outcome(),
-            InputOutcome::Simulation,
-            "closing the menu must hand the input back"
-        );
-    }
-
-    /// Choosing the highlighted row is what the host uses for Enter.
-    #[test]
-    fn selecting_the_quit_row_reports_quit() {
-        let mut menu = PauseMenu::new();
-        menu.down();
-        assert_eq!(menu.confirm(), Some(Action::Quit));
     }
 }

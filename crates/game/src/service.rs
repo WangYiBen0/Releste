@@ -786,6 +786,26 @@ impl GameService {
         self.transition.is_some()
     }
 
+    /// Bounce the player, for the console's `bounce` command
+    /// (`references/Celeste.exe.cs.d/Celeste/Commands.cs:62-67`).
+    pub fn bounce_player(&mut self) {
+        let from_y = self.player.pos.y + releste_math::Fx::from_int(crate::player::PLAYER_H_PX);
+        self.player.bounce(from_y);
+    }
+
+    /// Play a UI sound effect (the pause menu's clicks).
+    pub fn play_ui_sfx(&mut self, event: &str) {
+        if let Some(audio) = self.audio.as_mut() {
+            let request = releste_audio::AudioRequest::play_sfx(
+                event,
+                1.0,
+                releste_audio::SoundPriority::Normal,
+            );
+            if let Err(error) = audio.request(request) {
+                warn!(%error, "failed to play the UI sound");
+            }
+        }
+    }
     /// Number of loaded plugins.
     pub fn plugin_count(&self) -> usize {
         self.host.as_ref().map(|h| h.loaded().count()).unwrap_or(0)

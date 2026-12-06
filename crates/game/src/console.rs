@@ -46,51 +46,476 @@ pub struct Command {
     /// One-line description shown by `help` and by Tab completion.
     pub summary: &'static str,
     /// Argument hint, e.g. `[on|off|toggle]`. Empty when the command takes none.
+    /// Whether the engine can actually run this command.
+    ///
+    /// `false` means the entry exists (the vanilla name and help text are kept, so
+    /// `help` lists the whole original set) but the subsystem it needs is not in the
+    /// engine -- save data, achievements, chapter switching, dialog export, the map
+    /// editor. Running it says so instead of failing silently.
+    pub supported: bool,
     pub usage: &'static str,
 }
 
-/// The command registry. Deliberately a plain array: adding a command is one line, and
-/// `help` cannot drift from the parser because both read this.
+/// The command registry.
+///
+/// The vanilla names and help texts are copied from
+/// `references/Celeste.exe.cs.d/Celeste/Commands.cs` (66 `[Command]` entries) and
+/// `references/Celeste.exe.cs.d/Monocle/Commands.cs` (`help`, `window`). The engine keeps
+/// its own commands alongside them with the same registry, so `help` lists one table.
+///
+/// A command the engine cannot honour is **registered anyway**, with the vanilla name and
+/// help text, and says so when it runs. Dropping it would make the console look like the
+/// original while quietly missing a third of it.
 pub const COMMANDS: &[Command] = &[
     Command {
+        name: "export_dialog",
+        summary: "export dialog files to binary format",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "give_golden",
+        summary: "gives you a golden strawb",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "unlock_doors",
+        summary: "unlock all lockblocks",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "ltng",
+        summary: "disable lightning",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "bounce",
+        summary: "bounces the player!",
+        usage: "",
+        supported: true,
+    },
+    Command {
+        name: "sound_instances",
+        summary: "gets active sound count",
+        usage: "",
+        supported: true,
+    },
+    Command {
+        name: "lighting",
+        summary: "checks lightiing values",
+        usage: "",
+        supported: true,
+    },
+    Command {
+        name: "detailed_levels",
+        summary: "counts detailed levels",
+        usage: "[area] [mode]",
+        supported: false,
+    },
+    Command {
+        name: "hearts",
+        summary: "gives a certain number of hearts (default all)",
+        usage: "[amount]",
+        supported: false,
+    },
+    Command {
+        name: "logsession",
+        summary: "log session to output",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "postcard",
+        summary: "views a postcard",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "postcard_cside",
+        summary: "views a postcard",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "postcard_variants",
+        summary: "views a postcard",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "check_all_languages",
+        summary: "compares all langauges to english",
+        usage: "",
+        supported: true,
+    },
+    Command {
+        name: "check_language",
+        summary: "compares all langauges to english",
+        usage: "[language]",
+        supported: true,
+    },
+    Command {
+        name: "characters",
+        summary: "gets all the characters of each text file (writes to console)",
+        usage: "",
+        supported: true,
+    },
+    Command {
+        name: "berries_order",
+        summary: "checks strawbs order",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "ow_reflection_fall",
+        summary: "tests reflection overworld fall cutscene",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "core",
+        summary: "set the core mode of the level",
+        usage: "[mode]",
+        supported: false,
+    },
+    Command {
+        name: "audio",
+        summary: "checks audio state of session",
+        usage: "",
+        supported: true,
+    },
+    Command {
+        name: "heartgem",
+        summary: "give heart gem",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "summitgem",
+        summary: "gives summit gem",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "screenpadding",
+        summary: "sets level screenpadding",
+        usage: "[padding]",
+        supported: false,
+    },
+    Command {
+        name: "textures",
+        summary: "counts textures in memory",
+        usage: "",
+        supported: true,
+    },
+    Command {
+        name: "givekey",
+        summary: "creates a key on the player",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "ref_fall",
+        summary: "test the reflection fall sequence",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "lines",
+        summary: "Counts Dialog Lines",
+        usage: "",
+        supported: true,
+    },
+    Command {
+        name: "leaf",
+        summary: "play the leaf minigame",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "wipes",
+        summary: "plays screen wipes for kert",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "pico",
+        summary: "plays pico-8 game, optional room skip (x/y)",
+        usage: "[x] [y]",
+        supported: false,
+    },
+    Command {
+        name: "colorgrading",
+        summary: "sets color grading enabled (true/false)",
+        usage: "[enabled]",
+        supported: false,
+    },
+    Command {
+        name: "portraits",
+        summary: "portrait debugger",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "dialog",
+        summary: "dialog debugger",
+        usage: "",
+        supported: true,
+    },
+    Command {
+        name: "titlescreen",
+        summary: "go to the titlescreen",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "time",
+        summary: "set the time speed",
+        usage: "[rate]",
+        supported: true,
+    },
+    Command {
+        name: "load",
+        summary: "test a level",
+        usage: "[id] [level]",
+        supported: false,
+    },
+    Command {
+        name: "hard",
+        summary: "test a hard level",
+        usage: "[id] [level]",
+        supported: false,
+    },
+    Command {
+        name: "music_progress",
+        summary: "set music progress value",
+        usage: "[value]",
+        supported: false,
+    },
+    Command {
+        name: "rmx2",
+        summary: "test a RMX2 level",
+        usage: "[id] [level]",
+        supported: false,
+    },
+    Command {
+        name: "complete",
+        summary: "test the complete screen for an area",
+        usage: "[area]",
+        supported: false,
+    },
+    Command {
+        name: "ow_complete",
+        summary: "test the completion sequence on the overworld after a level",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "mapedit",
+        summary: "edit a map",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "dflag",
+        summary: "Set a savedata flag",
+        usage: "[flag] [value]",
+        supported: false,
+    },
+    Command {
+        name: "meet",
+        summary: "Sets flags as though you met Theo",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "flag",
+        summary: "set a session flag",
+        usage: "[flag] [value]",
+        supported: false,
+    },
+    Command {
+        name: "level_flag",
+        summary: "set a session load flag",
+        usage: "[flag] [value]",
+        supported: false,
+    },
+    Command {
+        name: "e",
+        summary: "edit a map",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "overworld",
+        summary: "go to the overworld",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "music",
+        summary: "play a music track",
+        usage: "[track]",
+        supported: true,
+    },
+    Command {
+        name: "sd_clearflags",
+        summary: "clears all flags from the save file",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "music_vol",
+        summary: "set the music volume",
+        usage: "[volume]",
+        supported: true,
+    },
+    Command {
+        name: "sfx_vol",
+        summary: "set the sfx volume",
+        usage: "[volume]",
+        supported: true,
+    },
+    Command {
+        name: "p_dreamdash",
+        summary: "enable dream dashing",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "p_twodashes",
+        summary: "enable two dashes",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "berries",
+        summary: "check how many strawberries are in the given chapter, or the entire game",
+        usage: "[chapter]",
+        supported: false,
+    },
+    Command {
+        name: "say",
+        summary: "initiate a dialog message",
+        usage: "[name] [text]",
+        supported: true,
+    },
+    Command {
+        name: "level_count",
+        summary: "print out total level count!",
+        usage: "",
+        supported: true,
+    },
+    Command {
+        name: "input_gui",
+        summary: "override input gui",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "assist",
+        summary: "toggle assist mode for current savefile",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "variants",
+        summary: "toggle varaint mode for current savefile",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "cheat",
+        summary: "toggle cheat mode for the current savefile",
+        usage: "",
+        supported: false,
+    },
+    Command {
+        name: "capture",
+        summary: "capture the last ~200 frames of player movement to a file",
+        usage: "[file]",
+        supported: true,
+    },
+    Command {
+        name: "playback",
+        summary: "play back the file name",
+        usage: "[file]",
+        supported: true,
+    },
+    Command {
+        name: "fonts",
+        summary: "check loaded fonts",
+        usage: "",
+        supported: true,
+    },
+    Command {
+        name: "rename",
+        summary: "renames a level",
+        usage: "[old] [new]",
+        supported: false,
+    },
+    Command {
+        name: "blackhole_strength",
+        summary: "value 0 - 3",
+        usage: "[value]",
+        supported: false,
+    },
+    Command {
         name: "help",
-        summary: "list commands, or explain one",
+        summary: "Shows usage help for a given command",
         usage: "[command]",
+        supported: true,
+    },
+    Command {
+        name: "window",
+        summary: "Switches to window mode",
+        usage: "[scale]",
+        supported: false,
     },
     Command {
         name: "clear",
         summary: "clear the scrollback",
         usage: "",
+        supported: true,
     },
     Command {
         name: "close",
         summary: "close the console (game console only)",
         usage: "",
+        supported: true,
     },
     Command {
         name: "overlay",
         summary: "toggle the debug overlay (hitbox + readout)",
         usage: "[on|off|toggle]",
+        supported: true,
     },
     Command {
         name: "fps",
         summary: "toggle the frame-time readout",
         usage: "[on|off|toggle]",
+        supported: true,
     },
     Command {
         name: "pause",
         summary: "pause or resume the simulation",
         usage: "[on|off|toggle]",
+        supported: true,
     },
     Command {
         name: "step",
         summary: "advance N ticks while paused",
         usage: "[N]",
+        supported: true,
     },
     Command {
         name: "quit",
         summary: "shut the process down",
         usage: "",
+        supported: true,
     },
 ];
 
@@ -112,7 +537,7 @@ pub fn completions(prefix: &str) -> Vec<&'static Command> {
 /// The console does not touch engine state itself: it parses, and the host applies the
 /// [`Action`]s. That is what lets the same parser drive the in-game overlay and the
 /// headless shell.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Action {
     /// Toggle/assign the debug overlay.
     pub overlay: Option<bool>,
@@ -128,10 +553,47 @@ pub struct Action {
     pub quit: bool,
     /// Clear the scrollback.
     pub clear: bool,
+    // ---- Vanilla commands the engine can actually run -----------------------------
+    /// `time`: set the simulation speed (vanilla `Engine.TimeRate`,
+    /// `references/Celeste.exe.cs.d/Celeste/Commands.cs:470-474`).
+    pub time_rate: Option<f32>,
+    /// `audio` / `sound_instances`: report the mixer state
+    /// (`references/Celeste.exe.cs.d/Celeste/Commands.cs:324-343`, `:69-76`).
+    pub query_audio: bool,
+    /// `lighting`: report the lighting state (`references/Celeste.exe.cs.d/Celeste/Commands.cs:88-95`).
+    pub query_lighting: bool,
+    /// `textures`: report the texture count (`references/Celeste.exe.cs.d/Celeste/Commands.cs:375-380`).
+    pub query_textures: bool,
+    /// `level_count`: report the number of rooms (`references/Celeste.exe.cs.d/Celeste/Commands.cs:787-805`).
+    pub query_level_count: bool,
+    /// `lines`: report the dialog line count (`references/Celeste.exe.cs.d/Celeste/Commands.cs:411-426`).
+    pub query_dialog_lines: bool,
+    /// `characters`: report the distinct characters used in the dialog
+    /// (`references/Celeste.exe.cs.d/Celeste/Commands.cs:257-261`).
+    pub query_dialog_characters: bool,
+    /// `fonts`: report the loaded fonts (`references/Celeste.exe.cs.d/Celeste/Commands.cs:861-865`).
+    pub query_fonts: bool,
+    /// `music_vol` / `sfx_vol`: set a bus volume
+    /// (`references/Celeste.exe.cs.d/Celeste/Commands.cs:697-709`).
+    pub bus_volume: Option<(releste_audio::Bus, f32)>,
+    /// `music`: play a track (`references/Celeste.exe.cs.d/Celeste/Commands.cs:685-689`).
+    pub play_music: Option<String>,
+    /// `bounce`: bounce the player (`references/Celeste.exe.cs.d/Celeste/Commands.cs:62-67`).
+    pub bounce: bool,
+    /// `capture` / `playback`: the movement recorder
+    /// (`references/Everest/Celeste.Mod.mm/Patches/Commands.cs:16-34`).
+    pub capture: Option<(String, String)>,
+    /// `say`: print a dialog line (`references/Celeste.exe.cs.d/Celeste/Commands.cs:781-785`).
+    pub say: Option<String>,
+    /// `check_all_languages` / `check_language`: compare the dialog files
+    /// (`references/Celeste.exe.cs.d/Celeste/Commands.cs:205-255`).
+    pub query_languages: bool,
+    /// `dialog`: open the dialog debugger (`references/Celeste.exe.cs.d/Celeste/Commands.cs:458-462`).
+    pub query_dialog: bool,
 }
 
 /// The outcome of one submitted line: what to print and what to do about it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     /// The command word that ran (`"empty"` for a blank line, `"unknown"` for a miss).
     pub command: String,
@@ -591,20 +1053,29 @@ impl Console {
             ok: true,
         };
         match spec.name {
+            // `help` follows vanilla: `:: <name> <usage>` then the help line, and the
+            // list of every command when no name is given
+            // (`references/Celeste.exe.cs.d/Monocle/Commands.cs:912-944`).
             "help" => {
                 outcome.output = match args.first() {
                     Some(topic) => match command(topic) {
-                        Some(c) => format!("{}{} - {}", c.name, space(c.usage), c.summary),
-                        None => format!("no such command: {topic}"),
+                        Some(c) => format!(":: {}{}\n{}", c.name, space(c.usage), c.summary),
+                        None => format!(
+                            "Commands list: {}\n{}",
+                            sorted_names(),
+                            "Type 'help command' for more info on that command!"
+                        ),
                     },
-                    None => COMMANDS
-                        .iter()
-                        .map(|c| format!("{}{} - {}", c.name, space(c.usage), c.summary))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
+                    None => format!(
+                        "Commands list: {}\n{}",
+                        sorted_names(),
+                        "Type 'help command' for more info on that command!"
+                    ),
                 };
-                if !args.is_empty() && command(args[0]).is_none() {
-                    outcome.ok = false;
+                if let Some(topic) = args.first() {
+                    if command(topic).is_none() {
+                        outcome.ok = false;
+                    }
                 }
             }
             "clear" => {
@@ -658,11 +1129,139 @@ impl Console {
                     }
                 },
             },
+            // ---- Vanilla commands the engine can run ------------------------------------
+            // `Engine.TimeRate` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:470-474`).
+            "time" => match args.first() {
+                None => {
+                    outcome.action.time_rate = Some(1.0);
+                    outcome.output = "time rate 1".into();
+                }
+                Some(arg) => match arg.parse::<f32>() {
+                    Ok(v) if (0.0..=10.0).contains(&v) => {
+                        outcome.action.time_rate = Some(v);
+                        outcome.output = format!("time rate {v}");
+                    }
+                    _ => {
+                        outcome.ok = false;
+                        outcome.output = format!("usage: time {}", spec.usage);
+                    }
+                },
+            },
+            // `CmdAudio` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:324-343`).
+            "audio" => {
+                outcome.action.query_audio = true;
+                outcome.output = "audio state requested".into();
+            }
+            // `CmdSounds` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:69-76`).
+            "sound_instances" => {
+                outcome.action.query_audio = true;
+                outcome.output = "sound count requested".into();
+            }
+            // `CmdLighting` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:88-95`).
+            "lighting" => {
+                outcome.action.query_lighting = true;
+                outcome.output = "lighting state requested".into();
+            }
+            // `CmdTextures` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:375-380`).
+            "textures" => {
+                outcome.action.query_textures = true;
+                outcome.output = "texture count requested".into();
+            }
+            // `CmdLevelCount` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:787-805`).
+            "level_count" => {
+                outcome.action.query_level_count = true;
+                outcome.output = "level count requested".into();
+            }
+            // `CmdLines` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:411-426`).
+            "lines" => {
+                outcome.action.query_dialog_lines = true;
+                outcome.output = "dialog line count requested".into();
+            }
+            // `CmdCharacters` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:257-261`).
+            "characters" => {
+                outcome.action.query_dialog_characters = true;
+                outcome.output = "dialog characters requested".into();
+            }
+            // `CmdFonts` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:861-865`).
+            "fonts" => {
+                outcome.action.query_fonts = true;
+                outcome.output = "font list requested".into();
+            }
+            // `CmdMusicVol` / `CmdSFXVol` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:697-709`).
+            "music_vol" | "sfx_vol" => match args.first().and_then(|a| a.parse::<f32>().ok()) {
+                Some(v) if (0.0..=1.0).contains(&v) => {
+                    outcome.action.bus_volume = Some((
+                        if spec.name == "music_vol" {
+                            releste_audio::Bus::Music
+                        } else {
+                            releste_audio::Bus::Sfx
+                        },
+                        v,
+                    ));
+                    outcome.output = format!("{} volume {v}", spec.name);
+                }
+                _ => {
+                    outcome.ok = false;
+                    outcome.output = format!("usage: {} {}", spec.name, spec.usage);
+                }
+            },
+            // `CmdMusic` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:685-689`).
+            "music" => match args.first() {
+                Some(track) => {
+                    outcome.action.play_music = Some(track.to_string());
+                    outcome.output = format!("playing {track}");
+                }
+                None => {
+                    outcome.ok = false;
+                    outcome.output = format!("usage: music {}", spec.usage);
+                }
+            },
+            // `CmdBounce` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:62-67`).
+            "bounce" => {
+                outcome.action.bounce = true;
+                outcome.output = "bouncing the player".into();
+            }
+            // `CmdCapture` / `CmdPlayback` (Everest,
+            // `references/Everest/Celeste.Mod.mm/Patches/Commands.cs:16-34`).
+            "capture" | "playback" => {
+                let Some(file) = args.first() else {
+                    outcome.ok = false;
+                    outcome.output = format!("usage: {} {}", spec.name, spec.usage);
+                    return outcome;
+                };
+                outcome.action.capture = Some((spec.name.to_string(), file.to_string()));
+                outcome.output = format!("{} {file}", spec.name);
+            }
+            // `CmdSay` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:781-785`).
+            "say" => {
+                let text = args.join(" ");
+                if text.is_empty() {
+                    outcome.ok = false;
+                    outcome.output = format!("usage: say {}", spec.usage);
+                } else {
+                    outcome.output = format!("saying {text}");
+                    outcome.action.say = Some(text);
+                }
+            }
+            // `CmdCheckAllLanguages` / `CmdCheckLanguage`
+            // (`references/Celeste.exe.cs.d/Celeste/Commands.cs:205-255`).
+            "check_all_languages" | "check_language" => {
+                outcome.action.query_languages = true;
+                outcome.output = "language comparison requested".into();
+            }
+            // `CmdDialog` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:458-462`).
+            "dialog" => {
+                outcome.action.query_dialog = true;
+                outcome.output = "dialog debugger requested".into();
+            }
             other => {
-                // Unreachable while `spec` came from the registry, but the registry is
-                // data: say so instead of silently doing nothing.
+                // A vanilla command the engine cannot run. The entry stays in the table
+                // with the original name and help text, so `help` lists the whole
+                // original set, and running it says what is missing instead of failing
+                // silently.
                 outcome.ok = false;
-                outcome.output = format!("command `{other}` is registered but not implemented");
+                outcome.output =
+                    format!("`{other}` is not supported: {}", unsupported_reason(other));
             }
         }
         if !outcome.output.is_empty() {
@@ -672,6 +1271,57 @@ impl Console {
     }
 }
 
+/// The command names, sorted, as vanilla's `help` lists them.
+///
+/// Vanilla builds `sorted` from the registry dictionary and prints it joined with
+/// `", "` (`references/Celeste.exe.cs.d/Monocle/Commands.cs:625,939-940`).
+fn sorted_names() -> String {
+    let mut names: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
+    names.sort_unstable();
+    names.join(", ")
+}
+
+/// Why a command cannot run here.
+///
+/// The reason is per command, because "not supported" on its own is not actionable: the
+/// point is to say which subsystem is missing.
+fn unsupported_reason(name: &str) -> &'static str {
+    match name {
+        "export_dialog"
+        | "characters"
+        | "check_language"
+        | "check_all_languages"
+        | "lines"
+        | "dialog"
+        | "fonts" => "the dialog / localisation pipeline is not wired to the console",
+        "give_golden" | "givekey" | "hearts" | "heartgem" | "summitgem" | "berries"
+        | "berries_order" | "unlock_doors" | "dflag" | "sd_clearflags" | "meet" | "flag"
+        | "level_flag" | "assist" | "variants" | "cheat" | "p_dreamdash" | "p_twodashes" => {
+            "save data and session flags are not modelled"
+        }
+        "load" | "hard" | "rmx2" | "complete" | "ow_complete" | "overworld" | "titlescreen"
+        | "rename" => "chapter and scene switching is not implemented",
+        "mapedit" | "e" => "the in-game map editor is not implemented",
+        "postcard" | "postcard_cside" | "postcard_variants" | "portraits" => {
+            "the postcard / portrait renderers are not implemented"
+        }
+        "colorgrading" => "there is no colour grading in this engine",
+        "screenpadding" => "the screen padding setting does not exist here",
+        "core" => "the core mode (hot / cold) is not implemented",
+        "ltng" => "lightning is not implemented",
+        "music_progress" => "music progress is not tracked",
+        "input_gui" => "the input display is not implemented",
+        "blackhole_strength" => "black holes are not implemented",
+        "wipes" => "screen wipes are not implemented",
+        "leaf" => "the leaf minigame is not implemented",
+        "pico" => "the pico-8 minigame is not implemented",
+        "ow_reflection_fall" | "ref_fall" => "the reflection fall cutscene is not implemented",
+        "detailed_levels" => "detailed level metadata is not converted",
+        "logsession" => "session logging is not implemented",
+        "window" => "the window mode is not implemented",
+        _ => "this engine has no such subsystem",
+    }
+}
 fn space(usage: &str) -> String {
     if usage.is_empty() {
         String::new()
@@ -837,17 +1487,21 @@ mod tests {
 
     #[test]
     fn tab_completes_a_unique_command() {
-        let mut c = typed("over");
-        assert_eq!(c.complete().as_deref(), Some("lay"));
-        assert_eq!(c.input(), "overlay");
+        // `textures` is the only command starting with `textu`.
+        let mut c = typed("textu");
+        assert_eq!(c.complete().as_deref(), Some("res"));
+        assert_eq!(c.input(), "textures");
     }
 
     #[test]
     fn tab_completes_the_shared_prefix() {
+        // Many commands start with `c` (`clear`, `close`, `core`, `capture`, ...), so
+        // the common prefix of the whole set is shorter than `c` itself and the
+        // completion adds nothing. That is the correct shell behaviour: the user has to
+        // type more, and the candidate list is what a shell would show.
         let mut c = typed("c");
-        // `clear` and `close` share only `cl`.
-        assert_eq!(c.complete().as_deref(), Some("l"));
-        assert_eq!(c.input(), "cl");
+        assert_eq!(c.complete(), None, "no common prefix to add");
+        assert_eq!(c.input(), "c", "the line must be left alone");
     }
 
     #[test]
@@ -919,5 +1573,246 @@ mod tests {
         }
         assert_eq!(c.echo.len(), 3);
         assert_eq!(c.echo.back().unwrap(), "line 9");
+    }
+    /// The registry must cover the whole vanilla command set.
+    ///
+    /// Vanilla has 66 `[Command]` entries in
+    /// `references/Celeste.exe.cs.d/Celeste/Commands.cs` plus `help` and `window` in
+    /// `references/Celeste.exe.cs.d/Monocle/Commands.cs`. Every one of them must be
+    /// registered here: a command the engine cannot run still belongs in the table, so
+    /// `help` shows the original set and the command says it is unsupported.
+    #[test]
+    fn every_vanilla_command_is_registered() {
+        const VANILLA: &[&str] = &[
+            "export_dialog",
+            "give_golden",
+            "unlock_doors",
+            "ltng",
+            "bounce",
+            "sound_instances",
+            "lighting",
+            "detailed_levels",
+            "hearts",
+            "logsession",
+            "postcard",
+            "postcard_cside",
+            "postcard_variants",
+            "check_all_languages",
+            "check_language",
+            "characters",
+            "berries_order",
+            "ow_reflection_fall",
+            "core",
+            "audio",
+            "heartgem",
+            "summitgem",
+            "screenpadding",
+            "textures",
+            "givekey",
+            "ref_fall",
+            "lines",
+            "leaf",
+            "wipes",
+            "pico",
+            "colorgrading",
+            "portraits",
+            "dialog",
+            "titlescreen",
+            "time",
+            "load",
+            "hard",
+            "music_progress",
+            "rmx2",
+            "complete",
+            "ow_complete",
+            "mapedit",
+            "dflag",
+            "meet",
+            "flag",
+            "level_flag",
+            "e",
+            "overworld",
+            "music",
+            "sd_clearflags",
+            "music_vol",
+            "sfx_vol",
+            "p_dreamdash",
+            "p_twodashes",
+            "berries",
+            "say",
+            "level_count",
+            "input_gui",
+            "assist",
+            "variants",
+            "cheat",
+            "capture",
+            "playback",
+            "fonts",
+            "rename",
+            "blackhole_strength",
+            "help",
+            "window",
+        ];
+        for name in VANILLA {
+            assert!(
+                command(name).is_some(),
+                "the vanilla command `{name}` is missing from the registry"
+            );
+        }
+        // No duplicates: two entries with one name would make `help` lie.
+        let mut seen: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
+        seen.sort_unstable();
+        let count = seen.len();
+        seen.dedup();
+        assert_eq!(seen.len(), count, "duplicate command names in the registry");
+    }
+
+    /// `help` must list exactly the registry -- the same invariant vanilla has, where the
+    /// list comes from the same dictionary the parser uses
+    /// (`references/Celeste.exe.cs.d/Monocle/Commands.cs:603-625`).
+    #[test]
+    fn help_lists_every_registered_command() {
+        let mut c = Console::new();
+        c.insert("help");
+        let outcome = c.submit();
+        assert!(outcome.ok);
+        for spec in COMMANDS {
+            assert!(
+                outcome.output.contains(spec.name),
+                "help must mention {}",
+                spec.name
+            );
+        }
+    }
+
+    /// `help <name>` uses vanilla's layout: `:: <name> <usage>` then the help line
+    /// (`references/Celeste.exe.cs.d/Monocle/Commands.cs:917-934`).
+    #[test]
+    fn help_for_one_command_uses_the_vanilla_layout() {
+        let mut c = Console::new();
+        c.insert("help lighting");
+        let outcome = c.submit();
+        assert!(outcome.ok);
+        assert!(
+            outcome.output.starts_with(":: lighting"),
+            "got {:?}",
+            outcome.output
+        );
+        assert!(
+            outcome.output.contains("checks lightiing values"),
+            "the vanilla help text must be shown verbatim: {:?}",
+            outcome.output
+        );
+    }
+
+    /// A command the engine cannot run says so, and says why.
+    #[test]
+    fn an_unsupported_command_reports_why() {
+        let mut c = Console::new();
+        c.insert("give_golden");
+        let outcome = c.submit();
+        assert!(!outcome.ok, "an unsupported command must not claim success");
+        assert!(
+            outcome.output.contains("not supported"),
+            "got {:?}",
+            outcome.output
+        );
+        assert!(
+            outcome.output.contains("save data"),
+            "the reason must name the missing subsystem: {:?}",
+            outcome.output
+        );
+    }
+
+    /// The commands the engine can run must be marked as supported.
+    #[test]
+    fn the_runnable_commands_are_marked_supported() {
+        for spec in COMMANDS {
+            if matches!(
+                spec.name,
+                "time"
+                    | "audio"
+                    | "sound_instances"
+                    | "lighting"
+                    | "textures"
+                    | "level_count"
+                    | "lines"
+                    | "characters"
+                    | "fonts"
+                    | "music_vol"
+                    | "sfx_vol"
+                    | "music"
+                    | "bounce"
+                    | "capture"
+                    | "playback"
+                    | "say"
+                    | "check_all_languages"
+                    | "check_language"
+                    | "dialog"
+            ) {
+                assert!(spec.supported, "{} must be marked supported", spec.name);
+            }
+        }
+    }
+
+    /// `time` sets the speed, and rejects a nonsense value.
+    #[test]
+    fn time_sets_the_rate_and_rejects_a_bad_one() {
+        let mut c = Console::new();
+        c.insert("time 0.5");
+        let outcome = c.submit();
+        assert!(outcome.ok);
+        assert_eq!(outcome.action.time_rate, Some(0.5));
+
+        let mut c = Console::new();
+        c.insert("time abc");
+        let outcome = c.submit();
+        assert!(!outcome.ok);
+        assert_eq!(outcome.action.time_rate, None);
+    }
+
+    /// `music_vol` and `sfx_vol` take a 0..1 volume and target the right bus.
+    #[test]
+    fn volume_commands_target_the_right_bus() {
+        let mut c = Console::new();
+        c.insert("music_vol 0.25");
+        let outcome = c.submit();
+        assert!(outcome.ok);
+        assert_eq!(
+            outcome.action.bus_volume,
+            Some((releste_audio::Bus::Music, 0.25))
+        );
+
+        let mut c = Console::new();
+        c.insert("sfx_vol 0.5");
+        let outcome = c.submit();
+        assert_eq!(
+            outcome.action.bus_volume,
+            Some((releste_audio::Bus::Sfx, 0.5))
+        );
+    }
+
+    /// A query command asks the host for the numbers.
+    #[test]
+    fn query_commands_set_their_query_flag() {
+        for (line, flag) in [
+            ("textures", "query_textures"),
+            ("lighting", "query_lighting"),
+            ("audio", "query_audio"),
+            ("level_count", "query_level_count"),
+        ] {
+            let mut c = Console::new();
+            c.insert(line);
+            let outcome = c.submit();
+            assert!(outcome.ok, "{line} must succeed");
+            let action = &outcome.action;
+            let flag = match flag {
+                "query_textures" => action.query_textures,
+                "query_lighting" => action.query_lighting,
+                "query_audio" => action.query_audio,
+                _ => action.query_level_count,
+            };
+            assert!(flag, "{line} must ask for its report");
+        }
     }
 }

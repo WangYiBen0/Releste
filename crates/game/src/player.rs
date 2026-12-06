@@ -1290,6 +1290,28 @@ impl Player {
     /// `Sprite.Color = Color.Red` while `IsTired && flash`
     /// (references/Celeste.exe.cs.d/Celeste/Player.cs:1374-1383; the `StateMachine.State != 19` guard excludes StarFly, a state
     /// this engine does not implement, so it is always true here).
+    /// Bounce the player upwards, vanilla `Player.Bounce`
+    /// (`references/Celeste.exe.cs.d/Celeste/Player.cs:2684-2710`).
+    ///
+    /// Vanilla moves the player to `fromY`, refills the dash and the stamina, resets the
+    /// state machine to Normal, and sets `Speed.Y = -140`. The engine has no booster state,
+    /// so the booster branch is skipped and the rest is reproduced.
+    pub fn bounce(&mut self, from_y: Fx) {
+        // `MoveVExact((int)(fromY - Bottom))`: put the feet at `from_y`.
+        self.pos.y = from_y - Fx::from_int(PLAYER_H_PX);
+        self.dashes = self.max_dashes;
+        self.stamina = CLIMB_MAX_STAMINA;
+        self.set_state(0);
+        self.coyote = 0;
+        self.var_jump = VAR_JUMP_TICKS;
+        self.auto_jump = true;
+        self.auto_jump_timer = 6;
+        self.dash_attack = 0;
+        self.wall_slide_ticks = WALLSLIDE_TICKS;
+        self.wall_boost_ticks = 0;
+        self.vel.y = Fx::from_int(-140);
+        self.var_jump_speed = self.vel.y;
+    }
     pub fn tired_flashing(&self) -> bool {
         self.is_tired() && self.flash
     }

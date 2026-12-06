@@ -15,5 +15,9 @@
 
 pub mod pause;
 pub mod stack;
+// The menu renderer that consumes the model's full API is still being written; until it
+// lands, the parts it will use look unused to the binary-crate lint.
+#[allow(dead_code)]
+pub mod textmenu;
 
 pub use stack::UiStack;

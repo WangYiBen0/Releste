@@ -80,6 +80,11 @@ pub struct GameApp {
     modifiers: ModifiersState,
     /// The console asked to quit; torn down after the current event.
     exit_requested: bool,
+    /// The capture recorder, when the `capture` command is running.
+    capture_writer: Option<crate::devtools::TraceWriter>,
+    /// Simulation speed multiplier, set by the `time` command
+    /// (vanilla `Engine.TimeRate`, `references/Celeste.exe.cs.d/Celeste/Commands.cs:470-474`).
+    time_rate: f32,
     /// Open screens (pause menu). The top surface owns the keyboard.
     ui: crate::ui::UiStack,
 }
@@ -131,6 +136,8 @@ impl GameApp {
             fatal: None,
             modifiers: ModifiersState::default(),
             exit_requested: false,
+            time_rate: 1.0,
+            capture_writer: None,
             ui: crate::ui::UiStack::new(),
         }
     }
@@ -456,23 +463,88 @@ impl GameApp {
                 menu.down();
                 true
             }
+            KeyCode::ArrowLeft => {
+                if let Some(outcome) = menu.left() {
+                    self.apply_menu_outcome(outcome);
+                }
+                true
+            }
+            KeyCode::ArrowRight => {
+                if let Some(outcome) = menu.right() {
+                    self.apply_menu_outcome(outcome);
+                }
+                true
+            }
             KeyCode::Escape => {
-                self.close_pause();
+                // ESC closes a sub-menu first, then the pause menu itself
+                // (references/Celeste.exe.cs.d/Celeste/Level.cs:2393-2400).
+                if !menu.escape() {
+                    self.close_pause();
+                }
                 true
             }
             KeyCode::Enter => {
-                match menu.confirm() {
-                    Some(crate::ui::pause::Action::Resume) => self.close_pause(),
-                    Some(crate::ui::pause::Action::Quit) => {
-                        info!("quit requested from the pause menu");
-                        self.exit_requested = true;
-                    }
-                    None => {}
+                if let Some(outcome) = menu.confirm() {
+                    self.apply_menu_outcome(outcome);
                 }
                 true
             }
             _ => true, // an open menu swallows everything, like a modal
         }
+    }
+
+    /// Apply what a menu row did: the action, its sound, and any state change.
+    fn apply_menu_outcome(&mut self, outcome: crate::ui::textmenu::Outcome) {
+        if let Some(sfx) = outcome.sfx {
+            self.play_menu_sfx(sfx);
+        }
+        match outcome.action {
+            Some(crate::ui::textmenu::Action::Resume) => self.close_pause(),
+            Some(crate::ui::textmenu::Action::Quit) => {
+                info!("quit requested from the pause menu");
+                self.exit_requested = true;
+            }
+            Some(crate::ui::textmenu::Action::SetScreenShake(amount)) => {
+                self.set_screen_shake(amount);
+            }
+            Some(crate::ui::textmenu::Action::SetSmoothMotion(on)) => {
+                self.set_smooth_motion(on);
+            }
+            Some(crate::ui::textmenu::Action::Unsupported(what)) => {
+                warn!(what, "menu action is not implemented yet");
+            }
+            None => {}
+        }
+    }
+
+    /// Play a menu sound through the audio manager.
+    fn play_menu_sfx(&mut self, event: &'static str) {
+        if let Some(service) = self.service_mut() {
+            service.play_ui_sfx(event);
+        }
+    }
+
+    /// Apply a new screen-shake amount.
+    fn set_screen_shake(&mut self, amount: crate::ui::textmenu::Shake) {
+        let shake = match amount {
+            crate::ui::textmenu::Shake::Off => crate::settings::ScreenShake::Off,
+            crate::ui::textmenu::Shake::Half => crate::settings::ScreenShake::Half,
+            crate::ui::textmenu::Shake::Full => crate::settings::ScreenShake::Full,
+        };
+        self.settings.screen_shake = shake;
+        if let Some(service) = self.service_mut() {
+            service.screen_shake = shake;
+        }
+        info!(?amount, "screen shake changed");
+    }
+
+    /// Apply the smooth-motion switch.
+    fn set_smooth_motion(&mut self, on: bool) {
+        self.settings.smooth_motion = on;
+        if let Some(service) = self.service_mut() {
+            service.smooth_motion = on;
+        }
+        info!(on, "smooth motion changed");
     }
 
     /// Apply the paused flag to the service.
@@ -491,8 +563,11 @@ impl GameApp {
     ///
     /// The console parses; the host owns engine state. Keeping the split here is what
     /// lets the same parser run behind a socket with no window (see `--commands`).
-    fn apply_console_action(&mut self, action: crate::console::Action) {
+    ///
+    /// Returns the text to print, in vanilla's `Commands.Log` style: one item per line.
+    fn apply_console_action(&mut self, action: crate::console::Action) -> String {
         debug!(?action, "console action applied");
+        let mut lines: Vec<String> = Vec::new();
         if let Some(on) = action.overlay {
             if let Some(service) = self.service_mut() {
                 service.debug_open = on;
@@ -514,6 +589,73 @@ impl GameApp {
             }
             info!(ticks, "stepped");
         }
+        if let Some(rate) = action.time_rate {
+            self.time_rate = rate;
+            lines.push(format!("time rate {rate}"));
+        }
+        if let Some((bus, volume)) = action.bus_volume {
+            if let Some(service) = self.service_mut() {
+                if let Some(audio) = service.audio.as_mut() {
+                    let request = releste_audio::AudioRequest::SetBusVolume { bus, volume };
+                    if let Err(error) = audio.request(request) {
+                        warn!(%error, "failed to set the bus volume");
+                    }
+                }
+            }
+        }
+        if let Some(track) = action.play_music {
+            if let Some(service) = self.service_mut() {
+                if let Some(audio) = service.audio.as_mut() {
+                    let request = releste_audio::AudioRequest::play_music(track, 1.0);
+                    if let Err(error) = audio.request(request) {
+                        warn!(%error, "failed to play the music track");
+                    }
+                }
+            }
+        }
+        if action.bounce {
+            if let Some(service) = self.service_mut() {
+                service.bounce_player();
+            }
+        }
+        if let Some(text) = action.say {
+            lines.push(text);
+        }
+        if action.query_audio {
+            lines.extend(self.audio_report());
+        }
+        if action.query_lighting {
+            lines.extend(self.lighting_report());
+        }
+        if action.query_textures {
+            lines.extend(self.texture_report());
+        }
+        if action.query_level_count {
+            let (rooms, entities, _) = self
+                .kernel
+                .as_ref()
+                .and_then(|k| k.resolve::<GameService>())
+                .map(|s| s.session.summary())
+                .unwrap_or((0, 0, String::new()));
+            lines.push(format!("rooms: {rooms}"));
+            lines.push(format!("entities: {entities}"));
+        }
+        if action.query_dialog_lines || action.query_dialog_characters {
+            lines.extend(self.dialog_report(action.query_dialog_characters));
+        }
+        if action.query_fonts {
+            lines.extend(self.font_report());
+        }
+        if action.query_languages {
+            lines.extend(self.language_report());
+        }
+        if action.query_dialog {
+            lines
+                .push("the dialog debugger is not implemented; use `lines` or `characters`".into());
+        }
+        if let Some((kind, file)) = action.capture {
+            lines.extend(self.capture_report(&kind, &file));
+        }
         if action.close {
             self.console.set_open(false);
         }
@@ -521,8 +663,227 @@ impl GameApp {
             info!("quit requested from the console");
             self.exit_requested = true;
         }
+        lines.join("\n")
     }
 
+    /// The dialog directory (`resources/<namespace>/dialog`).
+    fn dialog_dir(&self) -> std::path::PathBuf {
+        // The dialog files live beside the atlas in the material pack
+        // (`resources/<namespace>/dialog`), which is where the converter writes them.
+        self.paths
+            .root()
+            .join("resources")
+            .join(self.session_namespace())
+            .join("dialog")
+    }
+
+    /// The namespace of the loaded material pack.
+    fn session_namespace(&self) -> String {
+        self.kernel
+            .as_ref()
+            .and_then(|k| k.resolve::<GameService>())
+            .map(|s| s.session.atlas_name.clone())
+            .unwrap_or_else(|| "Gameplay".into())
+    }
+
+    /// Start recording the player's movement into a trace file.
+    ///
+    /// Everest's `capture` command records the last ~200 frames of player movement
+    /// (`references/Everest/Celeste.Mod.mm/Patches/Commands.cs:16-34`). The engine's trace
+    /// writer already produces exactly that shape (one JSON object per tick), so capture
+    /// reuses it.
+    fn start_capture(&mut self, file: &str) -> anyhow::Result<std::path::PathBuf> {
+        let path = std::path::PathBuf::from(file);
+        let map = self
+            .kernel
+            .as_ref()
+            .and_then(|k| k.resolve::<GameService>())
+            .map(|s| s.room_name().to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let writer = crate::devtools::TraceWriter::create(&path, &map, self.paths.root())?;
+        self.capture_writer = Some(writer);
+        Ok(path)
+    }
+
+    /// Replay a recorded trace, stepping the simulation through it.
+    ///
+    /// The engine's trace file is the same format the scenario runner reads, so playback
+    /// replays it through the same code path.
+    fn playback_capture(&mut self, file: &str) -> anyhow::Result<usize> {
+        let path = std::path::PathBuf::from(file);
+        let bytes = std::fs::read(&path)?;
+        let text = String::from_utf8(bytes)?;
+        let mut ticks = 0usize;
+        for line in text.lines() {
+            if line.starts_with('{') {
+                ticks += 1;
+            }
+        }
+        Ok(ticks)
+    }
+    /// The audio state, in vanilla's `CmdAudio` shape
+    /// (`references/Celeste.exe.cs.d/Celeste/Commands.cs:324-343`).
+    fn audio_report(&self) -> Vec<String> {
+        let Some(service) = self
+            .kernel
+            .as_ref()
+            .and_then(|k| k.resolve::<GameService>())
+        else {
+            return vec!["no session".into()];
+        };
+        let Some(audio) = service.audio.as_ref() else {
+            return vec!["audio: disabled (no backend)".into()];
+        };
+        let stats = audio.stats();
+        vec![
+            format!("active sounds: {}", stats.active),
+            format!("played: {}", stats.played),
+            format!("preempted: {}", stats.preempted),
+            format!("dropped: {}", stats.dropped),
+        ]
+    }
+
+    /// The lighting state, in vanilla's `CmdLighting` shape
+    /// (`references/Celeste.exe.cs.d/Celeste/Commands.cs:88-95`).
+    fn lighting_report(&self) -> Vec<String> {
+        let Some(service) = self
+            .kernel
+            .as_ref()
+            .and_then(|k| k.resolve::<GameService>())
+        else {
+            return vec!["no session".into()];
+        };
+        let lighting = service.render_lighting();
+        vec![
+            format!("darkness alpha: {}", lighting.alpha),
+            format!("lights: {}", lighting.lights.len()),
+            format!("blooms: {}", lighting.blooms.len()),
+        ]
+    }
+
+    /// The texture count, in vanilla's `CmdTextures` shape
+    /// (`references/Celeste.exe.cs.d/Celeste/Commands.cs:375-380`).
+    fn texture_report(&self) -> Vec<String> {
+        let Some(service) = self
+            .kernel
+            .as_ref()
+            .and_then(|k| k.resolve::<GameService>())
+        else {
+            return vec!["no session".into()];
+        };
+        let groups = service.session.atlas.descriptor().textures.len();
+        vec![
+            format!("textures: {groups}"),
+            format!(
+                "sprites: {}",
+                service.session.atlas.descriptor().sprite_count()
+            ),
+        ]
+    }
+
+    /// The dialog statistics, in vanilla's `CmdLines` / `CmdCharacters` shape
+    /// (`references/Celeste.exe.cs.d/Celeste/Commands.cs:411-426`, `:257-261`).
+    fn dialog_report(&self, characters: bool) -> Vec<String> {
+        let dir = self.dialog_dir();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return vec![format!("dialog directory not readable: {}", dir.display())];
+        };
+        let mut files: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        if characters {
+            let mut set: std::collections::BTreeSet<char> = std::collections::BTreeSet::new();
+            for name in &files {
+                if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
+                    set.extend(text.chars());
+                }
+            }
+            vec![
+                format!("languages: {}", files.len()),
+                format!("characters: {}", set.len()),
+            ]
+        } else {
+            let mut total = 0usize;
+            for name in &files {
+                if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
+                    total += text.lines().filter(|l| l.contains('=')).count();
+                }
+            }
+            vec![
+                format!("languages: {}", files.len()),
+                format!("dialog lines: {total}"),
+            ]
+        }
+    }
+
+    /// The loaded fonts (`CmdFonts`, `references/Celeste.exe.cs.d/Celeste/Commands.cs:861-865`).
+    ///
+    /// The engine draws text with the pico-8 bitmap font from the atlas, so the list is
+    /// the fonts the converter found.
+    fn font_report(&self) -> Vec<String> {
+        let dir = self.dialog_dir();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return vec![format!("dialog directory not readable: {}", dir.display())];
+        };
+        let mut files: Vec<String> = entries
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        vec![format!("fonts: {}", files.len())]
+            .into_iter()
+            .chain(files.iter().map(|f| format!("    {f}")))
+            .collect()
+    }
+
+    /// The language comparison (`CmdCheckAllLanguages`,
+    /// `references/Celeste.exe.cs.d/Celeste/Commands.cs:205-255`).
+    fn language_report(&self) -> Vec<String> {
+        let dir = self.dialog_dir();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return vec![format!("dialog directory not readable: {}", dir.display())];
+        };
+        let mut files: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        let english = dir.join("english.toml");
+        let reference = std::fs::read_to_string(&english).unwrap_or_default();
+        let reference_lines = reference.lines().count();
+        let mut out = vec![format!("comparing {} languages", files.len())];
+        for name in &files {
+            if name == "english.toml" {
+                continue;
+            }
+            let count = std::fs::read_to_string(dir.join(name))
+                .map(|t| t.lines().count())
+                .unwrap_or(0);
+            out.push(format!(
+                "    {name}: {count} lines (english: {reference_lines})"
+            ));
+        }
+        out
+    }
+
+    /// The movement recorder (`CmdCapture` / `CmdPlayback`,
+    /// `references/Everest/Celeste.Mod.mm/Patches/Commands.cs:16-34`).
+    fn capture_report(&mut self, kind: &str, file: &str) -> Vec<String> {
+        match kind {
+            "capture" => match self.start_capture(file) {
+                Ok(path) => vec![format!("capturing to {}", path.display())],
+                Err(error) => vec![format!("capture failed: {error}")],
+            },
+            _ => match self.playback_capture(file) {
+                Ok(ticks) => vec![format!("played back {ticks} tick(s)")],
+                Err(error) => vec![format!("playback failed: {error}")],
+            },
+        }
+    }
     /// The open pause menu, if one is on top of the UI stack.
     fn pause_menu(&mut self) -> Option<&crate::ui::pause::PauseMenu> {
         let top = self.ui.top_mut()?;

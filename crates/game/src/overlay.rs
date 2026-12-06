@@ -219,7 +219,7 @@ pub(crate) fn push_overlay(
             PANEL,
         );
         for (row, item) in items.iter().enumerate() {
-            let selected = row == menu.selected();
+            let selected = menu.selected() == Some(row);
             let ty = y + PAD + row as f32 * LINE_H;
             // A 1px marker in front of the highlighted row, like a cursor.
             if selected {
@@ -237,7 +237,7 @@ pub(crate) fn push_overlay(
                 );
             }
             let text_x = x + PAD + 6.0;
-            for (col, ch) in item.label.chars().enumerate() {
+            for (col, ch) in item.label().chars().enumerate() {
                 let Some(cell) = glyph_cell(ch) else {
                     continue;
                 };
