@@ -80,6 +80,8 @@ pub struct GameApp {
     modifiers: ModifiersState,
     /// The console asked to quit; torn down after the current event.
     exit_requested: bool,
+    /// Open screens (pause menu). The top surface owns the keyboard.
+    ui: crate::ui::UiStack,
 }
 
 impl GameApp {
@@ -129,6 +131,7 @@ impl GameApp {
             fatal: None,
             modifiers: ModifiersState::default(),
             exit_requested: false,
+            ui: crate::ui::UiStack::new(),
         }
     }
 
@@ -352,6 +355,13 @@ impl GameApp {
             }
             return;
         }
+        // An open screen owns the keyboard: nothing below runs while a menu is up.
+        if !self.ui.is_empty() {
+            if down && self.key_to_menu(code) {
+                return;
+            }
+            return;
+        }
         if self.settings.keys.left.contains(&code) {
             self.keys.left = down;
         }
@@ -375,18 +385,86 @@ impl GameApp {
         }
     }
 
+    /// Open or close the pause menu.
+    ///
+    /// Vanilla's `CanPause` (`references/Celeste.exe.cs.d/Celeste/Level.cs:239-252`) refuses while
+    /// a transition or a wipe is running, so opening the menu cannot strand the world
+    /// mid-transition.
     fn toggle_pause(&mut self) {
-        let Some(kernel) = self.kernel.as_mut() else {
+        if !self.ui.is_empty() {
+            self.close_pause();
+            return;
+        }
+        let Some(service) = self
+            .kernel
+            .as_ref()
+            .and_then(|k| k.resolve::<GameService>())
+        else {
             return;
         };
-        let Some(service) = kernel.resolve_mut::<GameService>() else {
+        if service.transition_active() {
+            debug!("not pausing: a room transition is running");
             return;
+        }
+        self.ui.push(Box::new(crate::ui::pause::PauseMenu::new()));
+        self.keys = Input::default();
+        self.set_paused(true);
+    }
+
+    /// Close the pause menu and resume.
+    fn close_pause(&mut self) {
+        while self.ui.pop().is_some() {}
+        self.set_paused(false);
+    }
+
+    /// Drive the open menu with this key, returning whether it consumed it.
+    fn key_to_menu(&mut self, code: KeyCode) -> bool {
+        let Some(top) = self.ui.top_mut() else {
+            return false;
         };
-        service.paused = !service.paused;
-        if service.paused {
-            info!("paused");
-        } else {
-            info!("resumed");
+        let Some(menu) = top
+            .as_any_mut()
+            .downcast_mut::<crate::ui::pause::PauseMenu>()
+        else {
+            return false;
+        };
+        match code {
+            KeyCode::ArrowUp => {
+                menu.up();
+                true
+            }
+            KeyCode::ArrowDown => {
+                menu.down();
+                true
+            }
+            KeyCode::Escape => {
+                self.close_pause();
+                true
+            }
+            KeyCode::Enter => {
+                match menu.confirm() {
+                    Some(crate::ui::pause::Action::Resume) => self.close_pause(),
+                    Some(crate::ui::pause::Action::Quit) => {
+                        info!("quit requested from the pause menu");
+                        self.exit_requested = true;
+                    }
+                    None => {}
+                }
+                true
+            }
+            _ => true, // an open menu swallows everything, like a modal
+        }
+    }
+
+    /// Apply the paused flag to the service.
+    fn set_paused(&mut self, paused: bool) {
+        if let Some(service) = self.service_mut() {
+            service.paused = paused;
+            if paused {
+                info!("paused");
+            } else {
+                info!("resumed");
+            }
         }
     }
 
@@ -423,6 +501,13 @@ impl GameApp {
             info!("quit requested from the console");
             self.exit_requested = true;
         }
+    }
+
+    /// The open pause menu, if one is on top of the UI stack.
+    fn pause_menu(&mut self) -> Option<&crate::ui::pause::PauseMenu> {
+        let top = self.ui.top_mut()?;
+        top.as_any_mut()
+            .downcast_ref::<crate::ui::pause::PauseMenu>()
     }
 
     /// Mutable handle to the game service, if the kernel is up.
@@ -514,6 +599,19 @@ impl GameApp {
             );
             wall = MAX_WALL_GAP;
         }
+        // The UI stack decides first: while a menu owns the keyboard the simulation must
+        // see an idle frame, or Madeline walks behind the menu. Vanilla gets the same
+        // effect by ticking only `Tags.PauseUpdate` entities while paused
+        // (references/Celeste.exe.cs.d/Celeste/Level.cs:1847-1868).
+        let outcome = self.ui.input_outcome();
+        match outcome {
+            crate::ui::stack::InputOutcome::Simulation => {}
+            crate::ui::stack::InputOutcome::Consumed => self.keys = Input::default(),
+            crate::ui::stack::InputOutcome::Paused => {
+                self.keys = Input::default();
+                self.set_paused(true);
+            }
+        }
         // Input is written into the service before the tick, ensuring this frame's tick uses the latest keys.
         if let Some(kernel) = self.kernel.as_mut() {
             if let Some(service) = kernel.resolve_mut::<GameService>() {
@@ -562,24 +660,38 @@ impl GameApp {
             return;
         };
         let title = format!(
-            "releste | {} | {} FPS | {} sprites | {} plugins",
+            "releste | {} | {} FPS | {} sprites | {} plugins{}",
             service.room_name(),
             self.fps,
             service.static_draw_count(),
             service.plugin_count(),
+            if self.ui.is_empty() {
+                String::new()
+            } else {
+                format!(" | {} ui", self.ui.len())
+            },
         );
         window.set_title(&title);
     }
 
     /// Draw one frame; with `--screenshot`, capture the frame to disk and exit when it is due.
     fn draw(&mut self, event_loop: &ActiveEventLoop) {
+        // The menu is tiny (a label list); snapshotting it before the kernel borrow keeps
+        // the borrow graph simple and costs nothing measurable.
+        let menu = self.pause_menu().cloned();
         let (Some(kernel), Some(gpu)) = (self.kernel.as_mut(), self.gpu.as_mut()) else {
             return;
         };
         let Some(service) = kernel.resolve_mut::<GameService>() else {
             return;
         };
-        service.render(gpu, self.alpha, &mut self.batch, &self.console);
+        service.render(
+            gpu,
+            self.alpha,
+            &mut self.batch,
+            &self.console,
+            menu.as_ref(),
+        );
         let camera = service.render_camera(self.alpha);
         if let Err(e) = gpu.render(&self.batch, &camera) {
             error!(error = %e, "render failed");
@@ -602,13 +714,20 @@ impl GameApp {
         let Some(path) = self.screenshot.clone() else {
             return Ok(());
         };
+        let menu = self.pause_menu().cloned();
         let (Some(kernel), Some(gpu)) = (self.kernel.as_mut(), self.gpu.as_mut()) else {
             anyhow::bail!("renderer is not ready");
         };
         let Some(service) = kernel.resolve_mut::<GameService>() else {
             anyhow::bail!("game service is gone");
         };
-        service.render(gpu, self.alpha, &mut self.batch, &self.console);
+        service.render(
+            gpu,
+            self.alpha,
+            &mut self.batch,
+            &self.console,
+            menu.as_ref(),
+        );
         let camera = service.render_camera(self.alpha);
         let (width, height, pixels) = gpu
             .capture_pixels(&self.batch, &camera)

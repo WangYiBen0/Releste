@@ -60,6 +60,7 @@ pub(crate) fn push_overlay(
     camera: &Camera,
     alpha: f32,
     console: &crate::console::Console,
+    menu: Option<&crate::ui::pause::PauseMenu>,
 ) {
     let Some((pixel_group, pixel_sprite)) = service.session.atlas.sprite(PIXEL_SPRITE) else {
         return;
@@ -191,6 +192,60 @@ pub(crate) fn push_overlay(
                         TEXT,
                     );
                 }
+            }
+        }
+    }
+
+    // Pause menu: a centred panel drawn in the same base-pixel space as the console.
+    // Vanilla puts it in the HUD pass as a `TextMenu` with
+    // `Tag = Tags.PauseUpdate | Tags.HUD` (references/Celeste.exe.cs.d/Celeste/TextMenu.cs:741).
+    if let Some(menu) = menu {
+        let items = menu.items();
+        let rows = items.len() as f32;
+        let width = 120.0;
+        let height = PAD * 2.0 + rows * LINE_H;
+        let x = (320.0 - width) * 0.5;
+        let y = (180.0 - height) * 0.5;
+        screen_quad(
+            out,
+            camera,
+            pixel_atlas,
+            pixel_uv,
+            zoom,
+            x,
+            y,
+            width,
+            height,
+            PANEL,
+        );
+        for (row, item) in items.iter().enumerate() {
+            let selected = row == menu.selected();
+            let ty = y + PAD + row as f32 * LINE_H;
+            // A 1px marker in front of the highlighted row, like a cursor.
+            if selected {
+                screen_quad(
+                    out,
+                    camera,
+                    pixel_atlas,
+                    pixel_uv,
+                    zoom,
+                    x + PAD,
+                    ty + 1.0,
+                    2.0,
+                    2.0,
+                    TEXT,
+                );
+            }
+            let text_x = x + PAD + 6.0;
+            for (col, ch) in item.label.chars().enumerate() {
+                let Some(cell) = glyph_cell(ch) else {
+                    continue;
+                };
+                let uv = glyph_uv(font_sprite, cell, tex);
+                let gx = text_x + col as f32 * ADVANCE;
+                screen_quad(
+                    out, camera, font_atlas, uv, zoom, gx, ty, GLYPH_W, GLYPH_H, TEXT,
+                );
             }
         }
     }

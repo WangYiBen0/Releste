@@ -615,6 +615,14 @@ impl GameService {
         &self.current_room
     }
 
+    /// Whether a room transition is running.
+    ///
+    /// Vanilla's `CanPause` refuses to open the pause menu mid-transition
+    /// (`references/Celeste.exe.cs.d/Celeste/Level.cs:239-252` `&& !Transitioning && Wipe == null`).
+    pub fn transition_active(&self) -> bool {
+        self.transition.is_some()
+    }
+
     /// Number of loaded plugins.
     pub fn plugin_count(&self) -> usize {
         self.host.as_ref().map(|h| h.loaded().count()).unwrap_or(0)
@@ -630,6 +638,7 @@ impl GameService {
         alpha: f32,
         batch: &mut SpriteBatch,
         console: &crate::console::Console,
+        menu: Option<&crate::ui::pause::PauseMenu>,
     ) {
         // The clear color comes from the map style (`<Style color=...>` -> `MapStyle::background_color`).
         gpu.set_clear_color(self.session.clear_color());
@@ -723,10 +732,10 @@ impl GameService {
         }
         // The debug overlay sits at `Layer::Ui`, above every game layer, and is rebuilt
         // from the interpolated camera each frame so the readout tracks the drawn frame.
-        if self.debug_open || console.is_open() {
+        if self.debug_open || console.is_open() || menu.is_some() {
             let camera = Camera::at(self.camera_pos(alpha));
             let mut overlay = Vec::new();
-            crate::overlay::push_overlay(&mut overlay, self, gpu, &camera, alpha, console);
+            crate::overlay::push_overlay(&mut overlay, self, gpu, &camera, alpha, console, menu);
             for draw in overlay {
                 if batch.push(draw).is_err() && !self.overflow_warned {
                     self.overflow_warned = true;

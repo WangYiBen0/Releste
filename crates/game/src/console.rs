@@ -597,7 +597,7 @@ impl Console {
                         .collect::<Vec<_>>()
                         .join("\n"),
                 };
-                if args.first().and_then(|t| command(t)).is_none() && args.first().is_some() {
+                if !args.is_empty() && command(args[0]).is_none() {
                     outcome.ok = false;
                 }
             }
