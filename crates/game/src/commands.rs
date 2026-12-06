@@ -474,7 +474,7 @@ mod tests {
     fn a_malformed_csi_does_not_wedge_the_decoder() {
         let mut d = Decoder::default();
         let mut junk = vec![0x1b, b'['];
-        junk.extend(std::iter::repeat(b'1').take(4096));
+        junk.extend(std::iter::repeat_n(b'1', 4096));
         let events = d.feed(&junk);
         assert!(
             events.iter().any(|e| *e == Event::Interrupt),
