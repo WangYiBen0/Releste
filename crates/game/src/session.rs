@@ -1651,6 +1651,14 @@ impl Session {
         body_sprite: Option<&str>,
         hair: sprites::HairFrame,
         nodes: &[Vec2],
+        // How far the **drawn** body is from the position the hair chain was simulated at,
+        // i.e. `interpolated_pos - player.pos`. The chain is integrated once per tick from
+        // `Player::anchor()`, so node 0 is pinned to the last tick's position, while the body
+        // is drawn at the alpha-interpolated position; without this shift the two drift
+        // apart at speed. Vanilla has no such gap because it does not interpolate: it floors
+        // `Sprite.RenderPosition` once (references/Celeste.exe.cs.d/Celeste/Player.cs:1366-1367) and
+        // `PlayerHair.AfterUpdate` pins node 0 to that same value.
+        hair_shift: Vec2,
         skin: crate::skin::PlayerHairSkin,
         // V7: `Player`'s `IsTired && flash` state (references/Celeste.exe.cs.d/Celeste/Player.cs:1374-1383);
         // while set, the body sprite renders with `Color.Red` instead of white.
@@ -1696,7 +1704,8 @@ impl Session {
                 } else {
                     resolve(skin.hair(), vanilla.hair())
                 };
-                (name, if i == 0 { node.floor() } else { *node })
+                let shifted = *node + hair_shift;
+                (name, if i == 0 { shifted.floor() } else { shifted })
             })
             .collect();
         let count = pieces.len();

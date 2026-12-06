@@ -856,6 +856,10 @@ impl GameService {
                 .as_deref(),
             self.player.anim_frame_hair(&self.session.anims),
             self.player.hair_nodes(),
+            // The chain was simulated from `player.pos` this tick, while the body is drawn
+            // at the interpolated `pos`; shift the nodes by the gap so the hair stays
+            // attached when moving fast.
+            pos - self.player.pos,
             self.skin.clone(),
             self.player.tired_flashing(),
         )

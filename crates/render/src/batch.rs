@@ -274,11 +274,30 @@ impl SpriteBatch {
 
             // Screen-space draws (`SpriteDraw::screen`) are already in base pixels, so the
             // camera translation/zoom must not be applied again -- only the letterbox.
+            //
+            // **Everything in the world snaps to whole pixels here.** The engine
+            // interpolates positions between fixed ticks so motion stays smooth on a
+            // high-refresh display, but a world sprite drawn at a fractional offset gets
+            // resampled across a texel boundary, which is what makes dust, grass and hair
+            // look like it escapes the pixel grid.
+            //
+            // Vanilla reaches the same result one sprite at a time: `Player.Render` floors
+            // `Sprite.RenderPosition` (references/Celeste.exe.cs.d/Celeste/Player.cs:1366-1367) and
+            // `Particle.Render` truncates `Position` (references/Celeste.exe.cs.d/Celeste/Monocle/Particle.cs:150).
+            // Doing it once at the batch keeps every present and future world draw on the
+            // grid instead of relying on each call site to remember.
+            //
+            // UI / HUD is deliberately excluded: those are drawn in `screen` space against
+            // the real display resolution (see `Layer::Ui`), where subpixel placement is
+            // not a pixel-grid violation but the correct behaviour for text.
             let point_to_ndc = |p: Vec2| -> (f32, f32) {
                 if d.screen {
                     camera.base_to_ndc(p, viewport)
                 } else {
-                    camera.world_to_ndc(p, viewport)
+                    camera.world_to_ndc(
+                        Vec2::from_f32s(p.x.to_f32().floor(), p.y.to_f32().floor()),
+                        viewport,
+                    )
                 }
             };
 

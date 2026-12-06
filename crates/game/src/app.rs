@@ -262,6 +262,16 @@ impl GameApp {
         // Enter = vanilla Pause (references/Celeste.exe.cs.d/Celeste/Settings.cs:222); ESC = the vanilla menu key (`Input.ESC`,
         // references/Celeste.exe.cs.d/Celeste/Input.cs:173), which the engine reuses as the pause toggle.
         // This branch handles only pause/menu; movement, jump, dash and grab are applied below.
+        // An open screen owns the keyboard, **before** the pause toggle: otherwise ESC
+        // reached `toggle_pause` (which closed the menu) and Enter was swallowed as
+        // "toggle pause" instead of confirming the highlighted row, so `quit` could never
+        // be chosen and the menu could not be driven at all.
+        if !self.ui.is_empty() {
+            if down {
+                self.key_to_menu(code);
+            }
+            return;
+        }
         if !self.console.is_open() && (code == KeyCode::Escape || code == KeyCode::Enter) {
             if down {
                 self.toggle_pause();
@@ -836,7 +846,15 @@ impl ApplicationHandler for GameApp {
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::KeyboardInput { event, .. } => self.on_key(&event),
+            WindowEvent::KeyboardInput { event, .. } => {
+                self.on_key(&event);
+                // Quitting must not wait for another frame: if the window is occluded or
+                // the redraw is deferred, the menu would sit there looking hung.
+                if self.exit_requested {
+                    info!("exiting");
+                    event_loop.exit();
+                }
+            }
             WindowEvent::RedrawRequested => {
                 self.draw(event_loop);
                 if self.exit_requested {
@@ -847,7 +865,11 @@ impl ApplicationHandler for GameApp {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.exit_requested {
+            event_loop.exit();
+            return;
+        }
         if self.kernel.is_some() {
             self.tick();
         }

@@ -289,6 +289,7 @@ impl Recorder {
             body.as_deref(),
             hair,
             player.hair_nodes(),
+            releste_math::Vec2::ZERO,
             crate::skin::PlayerHairSkin::VANILLA,
             player.tired_flashing(),
         );
