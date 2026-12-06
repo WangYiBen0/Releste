@@ -32,8 +32,9 @@ fmod*.dll
 /resources/
 /maps/Gameplay/
 
-# User-provided native libraries
-/libs/
+# User-provided native libraries (no trailing slash: `libs` may be a
+# symlink into the nix store, and `/libs/` only matches real directories)
+/libs
 
 # Binaries and archives
 *.exe
