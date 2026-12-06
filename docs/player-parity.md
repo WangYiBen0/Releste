@@ -88,6 +88,17 @@ Ordered by how quickly a player would notice, not by difficulty.
   instead of `Calc.PushRandom(LoadSeed)` (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:267).
   `MapDocument::load_seed` now carries the vanilla value (schema v5), so switching the
   autotiler over costs no further version bump, but the sequences still differ.
+- **CameraLockMode / CameraUpwardMaxY**: not ported. They are only ever assigned by
+  `CameraLocker` components owned by `BadelineBoost`
+  (references/Celeste.exe.cs.d/Celeste/BadelineBoost.cs:71) and `FinalBoss`
+  (references/Celeste.exe.cs.d/Celeste/FinalBoss.cs:96), and neither entity exists in
+  this engine, so there is nothing to set the mode. The Killbox framing rule
+  (references/Celeste.exe.cs.d/Celeste/Player.cs:893-899) *is* ported, because it derives from
+  map data alone.
+- **CameraAdvanceTargetTrigger** is ported with its per-axis strengths and position
+  modes (references/Celeste.exe.cs.d/Celeste/CameraAdvanceTargetTrigger.cs:20-35); its
+  `OnLeave` re-scan for a still-overlapping trigger is folded into the per-tick
+  `camera_anchor_at` recomputation, which reaches the same result.
 - **Pause menu**: the model (rows, cursor) and the input stack match vanilla's
   `TextMenu` + `Tags.PauseUpdate` split, but the list is only resume/quit; retry,
   options, save-and-quit and the chapter-specific rows are not ported.
