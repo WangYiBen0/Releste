@@ -397,6 +397,69 @@ events, convolution IRs for built-in reverbs.
 
 ---
 
+## Phase 8 - Ranked ladder (CelesteRanked interop) [ ]
+
+Target: Releste can play a **ranked ladder session** end to end - queue, get
+matched, race a map, report a time, see a rating change - on top of the
+client-authoritative relay already in the engine. This is a *protocol and
+session-model* port, not a mod loader: Releste does not run Everest mods.
+
+Reference (reverse-engineered, not committed): `references/EverestUltra/CelesteRanked.cs.d`
+- 509 recovered source files from `Mods/CelesteRanked.zip` (managed assembly
+with a portable PDB, no obfuscation). Endpoint and protocol inventory lives in
+`references/EverestUltra/README.md`.
+
+### 8.1 Why it is worth doing
+
+CelesteRanked already solved the hard product questions this project would
+otherwise re-derive: how a lobby is created and locked, how ready-state and map
+selection are sequenced, how deaths and strawberry pickups are reported, how a
+match is forfeited or abandoned, and how anti-cheat handles Assist/Variant mode
+and mod mismatch. Its `Net/` tree alone is 167 types (63 `C2S_*`, 61 `S2C_*`,
+43 shared) - a ready-made vocabulary for the relay.
+
+### 8.2 What must exist first
+
+| Needs | Phase | Why |
+|---|---|---|
+| Death / respawn / `Die` flow | 4.1 | a ranked run is a death count, not a timer |
+| Strawberry collection | 4.1 | `C2S_LobbyStrawberryPayload` / match results |
+| Room transitions + checkpoint state | 4.1 | lobby room-complete reporting |
+| Multiplayer relay hardening (heartbeat, reconnect) | 6.2 | live matches must survive a dropped peer |
+| Client-authoritative avatar stream | 4.2 | ghosts and live opponents |
+
+Until those land, only the **offline/UI half** (menus, ghost playback, replay
+recording) is testable.
+
+### 8.3 Task breakdown
+
+| # | Task | Depends on | State |
+|---|---|---|---|
+| 8.1 | Protocol spec: transcribe `Net/` payloads into a versioned `ranked.toml` + Rust types (serde/bincode), matching the existing `Up`/`Down` envelope shape | - | [ ] |
+| 8.2 | Auth/session client: `https://api.celesteranked.com` OAuth-ish handshake, token refresh, reconnect with resume | 8.1 | [ ] |
+| 8.3 | Lobby state machine: create/join/ready/skip-map/room-complete/finish, mirroring `Lobby/` | 8.2 | [ ] |
+| 8.4 | Match runner: map assignment, deterministic start, per-room death events, result upload, forfeit/abandon | 8.3 | [ ] |
+| 8.5 | Ghost + replay: record input frames, upload/download, live ghost playback (needs the replay format from `Replay/`) | 8.4 | [ ] |
+| 8.6 | Anti-cheat parity: refuse ranked while Assist/Variant equivalents are active; mod-hash check maps onto Releste's plugin manifest hashes | 8.4 | [ ] |
+| 8.7 | UI: queue/menu/HUD/result screens as an egui or in-engine pass, not a 1:1 port of the mod's Oui screens | 8.4 | [ ] |
+
+### 8.4 Accepted deviations
+
+- **No Everest mod execution.** Ranked is reimplemented against Releste's own
+  session model; mod-provided maps are converted through the content pipeline.
+- **No MonoMod patching.** Every behavior the mod injects via hooks becomes an
+  explicit engine service or plugin.
+- **Server is a relay, not an authority** (AGENTS.md 4.4). Ranked result
+  submission therefore needs its own trust decision documented before 8.4 ships.
+
+### 8.5 Acceptance
+
+Two headless clients queue, get matched on a converted map, finish a room, and
+both see a consistent result and rating delta; killing one client mid-match
+produces a forfeit rather than a stuck lobby.
+
+---
+
 ## Appendix A - Log format spec
 
 ### Layout
