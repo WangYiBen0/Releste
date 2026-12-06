@@ -179,6 +179,13 @@ struct Args {
     /// Disable ANSI colours (`NO_COLOR` is honoured too).
     #[arg(long, global = true)]
     no_color: bool,
+
+    /// Do not write `log.txt` (vanilla's `--nolog`).
+    ///
+    /// The console keeps logging normally; only the file is silenced. Set
+    /// `RELESTE_LOG_FILENAME` to choose a different file instead.
+    #[arg(long, global = true)]
+    no_log_file: bool,
 }
 
 impl Args {
@@ -206,13 +213,24 @@ impl Args {
             .unwrap_or(if self.screenshot.is_some() { 30 } else { 600 })
     }
 
-    /// Default tier: INFO for this project, WARN for everything else.
+    /// Default tier.
     ///
-    /// Without this, wgpu-hal would spew every line of the Vulkan loader to the screen
-    /// and the log would be unreadable (ROADMAP Appendix A: logs must be human-friendly).
-    /// EnvFilter targets match with `starts_with`, so a bare prefix suffices and no `*` is needed.
+    /// A RELEASE build talks at WARN only: a shipped game must stay quiet unless something is wrong.
+    /// A debug build keeps INFO for this project, because that is what a developer is looking for; it
+    /// would otherwise also need `-v` to see the engine's own progress lines.
+    ///
+    /// Without the WARN floor, wgpu-hal would spew every line of the Vulkan loader to the screen
+    /// (ROADMAP Appendix A: logs must be human-friendly). EnvFilter targets match with `starts_with`,
+    /// so a bare prefix suffices and no `*` is needed.
+    ///
+    /// The log FILE is not affected by this: it always uses `log::FILE_FILTER`, vanilla's Info tier,
+    /// so a user can still send a useful log after a release run.
     fn default_filter() -> &'static str {
-        "warn,releste=info,releste_=info,plugins=info"
+        if cfg!(debug_assertions) {
+            "warn,releste=info,releste_=info,plugins=info"
+        } else {
+            "warn"
+        }
     }
 }
 
@@ -221,7 +239,17 @@ fn main() -> ExitCode {
 
     // The log format is shared by every binary (releste-kernel::log), so the
     // editor, the server and the pipeline look exactly like the game.
-    logging::init_with(args.no_color, Some(args.filter().as_str()));
+    let log_file = if args.no_log_file {
+        None
+    } else {
+        Some(logging::LogFile::resolve(executable_dir()))
+    };
+    logging::init_full_with_file(
+        args.no_color,
+        Some(args.filter().as_str()),
+        logging::Timestamp::Off,
+        log_file.as_ref(),
+    );
 
     install_panic_hook();
 
@@ -515,6 +543,18 @@ fn info_paths(paths: &Paths) {
 ///
 /// The hook relies only on closure-parameter type inference and never names `PanicHookInfo` -- that type was renamed in 1.81
 /// while `rust-version` is locked to 1.80 (AGENTS.md 15.2).
+/// The directory the log lives in: beside the executable, never a hard-coded path.
+///
+/// Vanilla writes `log.txt` in the game directory (`references/Celeste.dll.cs.d/Celeste/Celeste.cs:312`),
+/// and AGENTS.md 3 resolves every runtime path relative to the executable. The current directory is the
+/// fallback when the executable path cannot be read at all.
+fn executable_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

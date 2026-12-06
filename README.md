@@ -136,6 +136,29 @@ Scenarios live in `crates/game/tests/scenarios/` - expectations must be
 derivable from `references/Celeste.exe.cs.d` (cite file and line), not copied from
 whatever the engine currently prints.
 
+### Logging
+
+The console level and the file level are independent, exactly like vanilla: the
+console stays quiet in a shipped build while the file keeps the verbosity needed
+to diagnose a report.
+
+| Where | Debug build | Release build |
+|---|---|---|
+| Console | WARN everywhere, INFO for this project | WARN only |
+| `log.txt` | INFO | INFO |
+
+- `log.txt` is written next to the executable, like vanilla, and the previous
+  session is moved to `LogHistory/log_<yyyyMMdd_HHmmss>.txt` on the next start
+  (an empty log is deleted instead of archived). UTC is used for the timestamp
+  because the engine carries no timezone database.
+- `RELESTE_LOG_FILENAME` picks a different file (vanilla's
+  `EVEREST_LOG_FILENAME`); an overridden name is never rotated.
+- `--no-log-file` skips the file entirely (vanilla's `--nolog`); the console is
+  unaffected.
+- `-v` / `-vv` raise the console level to debug / trace, and `--log <directive>`
+  or `RUST_LOG` overrides the console directive outright. The file keeps the
+  vanilla tier either way, so a lowered console never costs you the log.
+
 ## Configuration
 
 Settings are layered, lowest precedence first. Every layer is merged field by

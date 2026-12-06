@@ -13,11 +13,16 @@
 
 use std::fmt;
 use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent};
+use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::Layer;
 
 /// TRACE -- purple.
 const C_TRACE: &str = "\x1b[35m";
@@ -379,19 +384,231 @@ pub fn init_with(no_color: bool, directive: Option<&str>) -> String {
     init_full(no_color, directive, Timestamp::Off)
 }
 
-/// Installs the shared subscriber with an explicit filter and timestamp format.
-pub fn init_full(no_color: bool, directive: Option<&str>, timestamp: Timestamp) -> String {
-    let requested = directive.unwrap_or(DEFAULT_FILTER).to_string();
-    let filter = tracing_subscriber::EnvFilter::try_new(&requested).unwrap_or_else(|e| {
+/// Default `EnvFilter` directive for the log FILE.
+///
+/// Vanilla keeps a per-tag minimum level table and returns `LogLevel.Info` for every tag that was never
+/// given an explicit minimum (`references/Celeste.dll.cs.d/Celeste/Mod/Logger.cs:223-241`), so `log.txt`
+/// carries the engine's own Info lines even when the console is quieter. Foreign crates such as the
+/// Vulkan loader have no vanilla counterpart; they stay at WARN, the same split as [`DEFAULT_FILTER`].
+pub const FILE_FILTER: &str = DEFAULT_FILTER;
+
+/// Name of the live session log (vanilla: `log.txt`).
+pub const LOG_FILENAME: &str = "log.txt";
+
+/// Name of the directory previous sessions are moved into (vanilla: `LogHistory`).
+pub const LOG_HISTORY_DIR: &str = "LogHistory";
+
+/// Environment override for the log file name, the counterpart of vanilla's `EVEREST_LOG_FILENAME`
+/// (`references/Celeste.dll.cs.d/Celeste/Celeste.cs:312`).
+pub const LOG_FILENAME_ENV: &str = "RELESTE_LOG_FILENAME";
+
+/// The vanilla session log: `log.txt` beside the executable, rotated into `LogHistory/` on startup.
+///
+/// Vanilla opens `log.txt` in the working directory and, unless the name was overridden, first moves a
+/// previous NON-EMPTY file to `LogHistory/log_<yyyyMMdd_HHmmss>[_n].txt` (an empty one is deleted)
+/// (`references/Celeste.dll.cs.d/Celeste/Celeste.cs:312-330`,
+/// `references/Celeste.dll.cs.d/Celeste/Mod/Helpers/LogRotationHelper.cs:29-41`).
+///
+/// Rotation is skipped for an overridden name, exactly like vanilla, because moving a file the user named
+/// would surprise them.
+#[derive(Debug, Clone)]
+pub struct LogFile {
+    path: PathBuf,
+    history: PathBuf,
+    directive: String,
+    rotate: bool,
+}
+
+impl LogFile {
+    /// The default file under `dir`: `<dir>/log.txt`, history in `<dir>/LogHistory`.
+    pub fn beside(dir: impl AsRef<Path>) -> Self {
+        let dir = dir.as_ref();
+        LogFile {
+            path: dir.join(LOG_FILENAME),
+            history: dir.join(LOG_HISTORY_DIR),
+            directive: FILE_FILTER.to_string(),
+            rotate: true,
+        }
+    }
+
+    /// Resolve the file the way vanilla does: `RELESTE_LOG_FILENAME` if set (relative names land beside
+    /// the executable, and a missing `.txt` is appended), otherwise `log.txt` beside `dir`.
+    pub fn resolve(dir: impl AsRef<Path>) -> Self {
+        let dir = dir.as_ref();
+        let Some(name) = std::env::var_os(LOG_FILENAME_ENV) else {
+            return Self::beside(dir);
+        };
+        let raw = PathBuf::from(name);
+        let raw = if raw.is_absolute() {
+            raw
+        } else {
+            dir.join(raw)
+        };
+        // Vanilla appends the extension and refuses an invalid name; here a missing extension is added and
+        // an unusable path is reported by `open`, so the failure still names the file.
+        let path = if raw.extension().is_none() {
+            let mut with_ext = raw.clone().into_os_string();
+            with_ext.push(".txt");
+            PathBuf::from(with_ext)
+        } else {
+            raw
+        };
+        LogFile {
+            history: dir.join(LOG_HISTORY_DIR),
+            path,
+            directive: FILE_FILTER.to_string(),
+            rotate: false,
+        }
+    }
+
+    /// Overrides the level written to the file (defaults to [`FILE_FILTER`]).
+    pub fn with_directive(mut self, directive: impl Into<String>) -> Self {
+        self.directive = directive.into();
+        self
+    }
+
+    /// Where this log is written.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Where previous sessions are archived.
+    pub fn history(&self) -> &Path {
+        &self.history
+    }
+
+    /// Vanilla rotation: archive a non-empty previous log, drop an empty one.
+    ///
+    /// Returns the archive path when a file was moved. A missing file is not an error (first run).
+    pub fn rotate(&self) -> std::io::Result<Option<PathBuf>> {
+        if !self.rotate {
+            return Ok(None);
+        }
+        match std::fs::metadata(&self.path) {
+            Ok(meta) if meta.len() > 0 => {
+                std::fs::create_dir_all(&self.history)?;
+                let when = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                let dest = rotated_name(&self.history, when);
+                std::fs::rename(&self.path, &dest)?;
+                Ok(Some(dest))
+            }
+            // Vanilla deletes an empty log instead of archiving it.
+            Ok(_) => {
+                std::fs::remove_file(&self.path)?;
+                Ok(None)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// `log_<yyyyMMdd_HHmmss>[_n].txt` for a file last written at `when`.
+///
+/// Vanilla retries the same second with a `_1`, `_2`, ... suffix
+/// (`references/Celeste.dll.cs.d/Celeste/Mod/Helpers/LogRotationHelper.cs:29-41`).
+fn rotated_name(history: &Path, when: std::time::SystemTime) -> PathBuf {
+    let secs = when
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (year, month, day) = civil_from_days((secs / 86_400) as i64);
+    let (hour, minute, second) = hms(secs);
+    let stem = format!("log_{year:04}{month:02}{day:02}_{hour:02}{minute:02}{second:02}");
+
+    let mut candidate = history.join(format!("{stem}.txt"));
+    let mut index = 1u32;
+    while candidate.exists() {
+        candidate = history.join(format!("{stem}_{index}.txt"));
+        index += 1;
+    }
+    candidate
+}
+
+/// Builds an `EnvFilter`, reporting a malformed directive instead of going quiet.
+fn env_filter(directive: &str) -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::try_new(directive).unwrap_or_else(|e| {
         eprintln!("warning: bad log filter ({e}); falling back to the default");
         tracing_subscriber::EnvFilter::new(DEFAULT_FILTER)
-    });
+    })
+}
 
+/// Opens the log file for appending, archiving the previous session first.
+///
+/// A file that cannot be opened is reported on stderr and the run continues with console logging only:
+/// losing the log is not a reason to refuse to start.
+fn open_log_file(file: &LogFile) -> Option<std::fs::File> {
+    if let Some(parent) = file.path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            eprintln!(
+                "warning: cannot create the log directory {}: {e}",
+                parent.display()
+            );
+            return None;
+        }
+    }
+    if let Err(e) = file.rotate() {
+        eprintln!(
+            "warning: cannot rotate the log file {}: {e}",
+            file.path.display()
+        );
+    }
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file.path)
+    {
+        Ok(f) => Some(f),
+        Err(e) => {
+            eprintln!(
+                "warning: cannot open the log file {}: {e}",
+                file.path.display()
+            );
+            None
+        }
+    }
+}
+
+/// Installs the shared subscriber with an explicit filter and timestamp format.
+pub fn init_full(no_color: bool, directive: Option<&str>, timestamp: Timestamp) -> String {
+    init_full_with_file(no_color, directive, timestamp, None)
+}
+
+/// Installs the shared subscriber plus the vanilla session log.
+///
+/// The two sinks have independent filters: the console gets `directive` (in a release build the game
+/// passes the WARN tier) while the file gets [`FileFilter`] (vanilla's Info default). The timestamp column
+/// is shared so a line can be matched across the two.
+pub fn init_full_with_file(
+    no_color: bool,
+    directive: Option<&str>,
+    timestamp: Timestamp,
+    file: Option<&LogFile>,
+) -> String {
+    let requested = directive.unwrap_or(DEFAULT_FILTER).to_string();
     let ansi = ansi_enabled(no_color);
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
+
+    let console = tracing_subscriber::fmt::layer()
         .event_format(AppendixA::new(ansi).with_timestamp(timestamp))
-        .init();
+        .with_filter(env_filter(&requested));
+    let registry = tracing_subscriber::registry().with(console);
+
+    match file {
+        Some(file) => {
+            // `requested` keeps the caller's spelling; the file layer has its own level table.
+            let Some(handle) = open_log_file(file) else {
+                registry.init();
+                return requested;
+            };
+            let file_layer = tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(Mutex::new(handle))
+                .event_format(AppendixA::new(false).with_timestamp(timestamp))
+                .with_filter(env_filter(&file.directive));
+            registry.with(file_layer).init();
+        }
+        None => registry.init(),
+    }
 
     requested
 }
@@ -466,6 +683,92 @@ mod tests {
         // 2026-09-08 is day 20704; 2026-11-07 is day 20764.
         assert_eq!(civil_from_days(20_704), (2026, 9, 8));
         assert_eq!(civil_from_days(20_764), (2026, 11, 7));
+    }
+
+    #[test]
+    fn rotated_name_uses_the_vanilla_pattern_and_escapes_collisions() {
+        let dir = temp_dir("rotated-name");
+        std::fs::create_dir_all(&dir).expect("create the temp dir");
+        // 2026-12-06 17:00:00 UTC.
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_576_400);
+
+        let first = rotated_name(&dir, when);
+        assert_eq!(
+            first.file_name().and_then(|n| n.to_str()),
+            Some("log_20261206_170000.txt"),
+            "vanilla names archives log_<yyyyMMdd_HHmmss>.txt"
+        );
+
+        // A second archive in the same second must not overwrite the first.
+        std::fs::write(&first, b"x").expect("write the archive");
+        let second = rotated_name(&dir, when);
+        assert_eq!(
+            second.file_name().and_then(|n| n.to_str()),
+            Some("log_20261206_170000_1.txt")
+        );
+
+        std::fs::remove_dir_all(&dir).expect("clean up the temp dir");
+    }
+
+    #[test]
+    fn rotation_archives_a_non_empty_log_and_drops_an_empty_one() {
+        let dir = temp_dir("rotation");
+        std::fs::create_dir_all(&dir).expect("create the temp dir");
+        let log = LogFile::beside(&dir);
+
+        // First run: nothing to rotate.
+        assert_eq!(log.rotate().expect("no previous file"), None);
+
+        std::fs::write(log.path(), b"old session").expect("write a previous log");
+        let archived = log.rotate().expect("archive the previous log");
+        assert!(archived.is_some(), "a non-empty log is archived");
+        assert!(!log.path().exists(), "the live log starts empty");
+        assert_eq!(
+            std::fs::read_to_string(archived.as_ref().unwrap()).expect("read the archive"),
+            "old session"
+        );
+
+        // Vanilla deletes an empty log rather than archiving it.
+        std::fs::write(log.path(), b"").expect("write an empty log");
+        assert_eq!(log.rotate().expect("drop the empty log"), None);
+        assert!(!log.path().exists());
+
+        std::fs::remove_dir_all(&dir).expect("clean up the temp dir");
+    }
+
+    #[test]
+    fn an_overridden_file_name_is_never_rotated() {
+        let dir = temp_dir("no-rotate");
+        std::fs::create_dir_all(&dir).expect("create the temp dir");
+        let log = LogFile::beside(&dir).with_directive(FILE_FILTER);
+        let mut custom = log.clone();
+        // Same struct, but the rotation switch off is what `resolve` does for an override.
+        custom.rotate = false;
+        std::fs::write(custom.path(), b"keep me").expect("write the file");
+        assert_eq!(custom.rotate().expect("skipped"), None);
+        assert!(custom.path().exists(), "an overridden name is left alone");
+        std::fs::remove_dir_all(&dir).expect("clean up the temp dir");
+    }
+
+    #[test]
+    fn file_filter_keeps_the_engine_at_info() {
+        // Vanilla's Logger defaults every unknown tag to Info, so the file must carry INFO lines even
+        // when the release console is limited to WARN.
+        assert!(FILE_FILTER.contains("releste=info"), "{FILE_FILTER}");
+        assert!(FILE_FILTER.starts_with("warn"), "{FILE_FILTER}");
+    }
+
+    /// A unique temporary directory (no `tempfile` crate: AGENTS.md 15.1).
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let unique = format!(
+            "releste-log-{tag}-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        );
+        std::env::temp_dir().join(unique)
     }
 
     #[test]
