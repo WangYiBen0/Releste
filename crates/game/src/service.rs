@@ -49,10 +49,14 @@ struct CameraAnchor {
     /// (`references/Celeste.exe.cs.d/Celeste/CameraTargetTrigger.cs:24`
     /// `Target = data.Nodes[0] + offset - new Vector2(320f, 180f) * 0.5f`).
     target: Vec2,
-    /// Vanilla `CameraAnchorLerp`: both components are the same value
-    /// (`references/Celeste.exe.cs.d/Celeste/CameraTargetTrigger.cs:37`
-    /// `player.CameraAnchorLerp = Vector2.One * MathHelper.Clamp(...)`).
-    lerp: Fx,
+    /// Vanilla `CameraAnchorLerp` (**per axis**).
+    ///
+    /// `CameraTargetTrigger` sets both components to the same value
+    /// (`references/Celeste.exe.cs.d/Celeste/CameraTargetTrigger.cs:37`), while
+    /// `CameraAdvanceTargetTrigger` sets them independently
+    /// (`references/Celeste.exe.cs.d/Celeste/CameraAdvanceTargetTrigger.cs:30-31`), so the
+    /// field has to be a vector rather than a scalar.
+    lerp: Vec2,
     /// Vanilla `CameraAnchorIgnoreX` (set from `yOnly`).
     ignore_x: bool,
     /// Vanilla `CameraAnchorIgnoreY` (set from `xOnly`).
@@ -365,7 +369,13 @@ impl GameService {
         let Some(room) = session.doc.rooms.iter().find(|r| r.name == room_name) else {
             return anchor;
         };
-        Self::camera_target_center(room, anchor, room.camera_offset_px(), None)
+        Self::camera_target_center(
+            room,
+            anchor,
+            room.camera_offset_px(),
+            None,
+            (Fx::zero(), Fx::zero(), Fx::zero(), Fx::zero()),
+        )
     }
 
     /// Vanilla `Player.CameraTarget` in engine camera-**center** space.
@@ -378,28 +388,32 @@ impl GameService {
     /// `anchor` is the player bottom-center (vanilla `Position`), `camera_offset` is
     /// `Level.CameraOffset` in px (`references/Celeste.exe.cs.d/Celeste/Level.cs:437-439`), and
     /// `camera_anchor` is the `CameraAnchorTrigger` result in **top-left** space.
+    #[allow(clippy::too_many_arguments)]
     fn camera_target_center(
         room: &releste_map::Room,
         anchor: Vec2,
         camera_offset: Vec2,
         camera_anchor: Option<CameraAnchor>,
+        player_box: (Fx, Fx, Fx, Fx),
     ) -> Vec2 {
+        let (player_top, _player_bottom, player_left, player_right) = player_box;
         let half = Vec2::from_f32s(BASE_WIDTH * 0.5, BASE_HEIGHT * 0.5);
         // `references/Celeste.exe.cs.d/Celeste/Player.cs:812-816`.
         let mut target = anchor - half + camera_offset;
         if let Some(anchor_trigger) = camera_anchor {
             // `references/Celeste.exe.cs.d/Celeste/Player.cs:835-854`: blend per axis with
             // `MathHelper.Lerp(vector, CameraAnchor, CameraAnchorLerp)`, honouring the ignore flags.
-            if anchor_trigger.lerp > Fx::zero() {
-                let lerp = anchor_trigger.lerp;
-                let blend = |from: Fx, to: Fx| from + (to - from) * lerp;
+            if anchor_trigger.lerp.x > Fx::zero() || anchor_trigger.lerp.y > Fx::zero() {
+                let (lerp_x, lerp_y) = (anchor_trigger.lerp.x, anchor_trigger.lerp.y);
+                let blend_x = |from: Fx, to: Fx| from + (to - from) * lerp_x;
+                let blend_y = |from: Fx, to: Fx| from + (to - from) * lerp_y;
                 if anchor_trigger.ignore_x && !anchor_trigger.ignore_y {
-                    target.y = blend(target.y, anchor_trigger.target.y);
+                    target.y = blend_y(target.y, anchor_trigger.target.y);
                 } else if !anchor_trigger.ignore_x && anchor_trigger.ignore_y {
-                    target.x = blend(target.x, anchor_trigger.target.x);
+                    target.x = blend_x(target.x, anchor_trigger.target.x);
                 } else {
-                    target.x = blend(target.x, anchor_trigger.target.x);
-                    target.y = blend(target.y, anchor_trigger.target.y);
+                    target.x = blend_x(target.x, anchor_trigger.target.x);
+                    target.y = blend_y(target.y, anchor_trigger.target.y);
                 }
             }
         }
@@ -409,11 +423,41 @@ impl GameService {
             v.min(Fx::from_f32(lo + size - view)).max(Fx::from_f32(lo))
         };
         // `references/Celeste.exe.cs.d/Celeste/Player.cs:855-863` clamps the *top-left* target into the room.
-        let top_left = Vec2::new(
+        let mut top_left = Vec2::new(
             clamp_axis(target.x, b.x, b.w, BASE_WIDTH),
             clamp_axis(target.y, b.y, b.h, BASE_HEIGHT),
         );
+        // `references/Celeste.exe.cs.d/Celeste/Player.cs:893-899`: while the player overlaps a Killbox,
+        // the camera may not follow above it (`result.Y = Min(result.Y, entity.Top - 180f)`),
+        // so the pit stays out of frame until the player actually falls in. The clamp runs
+        // after the room clamp, exactly like vanilla, so it can pull the target *above* the
+        // room's own top edge.
+        for (top, bottom, left, right) in Self::killbox_boxes(room) {
+            if player_top < bottom && player_right > left && player_left < right {
+                top_left.y = top_left.y.min(top - Fx::from_f32(BASE_HEIGHT));
+            }
+        }
         top_left + half
+    }
+
+    /// World-space `(top, bottom, left, right)` of every `Killbox` in the room.
+    ///
+    /// `references/Celeste.exe.cs.d/Celeste/Killbox.cs:12-14`: the entity sits at `data.Position + offset`
+    /// and its collider is `new Hitbox(data.Width, 32f)`, so the box is `width` wide and
+    /// 32px tall. The engine has no collision for it yet (there is no death state), but the
+    /// camera rule is independent of that and is what keeps a bottomless pit out of frame.
+    fn killbox_boxes(room: &releste_map::Room) -> Vec<(Fx, Fx, Fx, Fx)> {
+        let origin = room.origin();
+        room.entities
+            .iter()
+            .filter(|e| e.kind == "killbox")
+            .map(|e| {
+                let left = origin.x + Fx::from_f32(e.x);
+                let top = origin.y + Fx::from_f32(e.y);
+                let width = Fx::from_f32(e.width.unwrap_or(32) as f32);
+                (top, top + Fx::from_int(32), left, left + width)
+            })
+            .collect()
     }
 
     /// The trigger's world-space hitbox `(left, top, right, bottom)`.
@@ -480,9 +524,23 @@ impl GameService {
         room: &releste_map::Room,
         player_center: Vec2,
     ) -> f32 {
+        Self::trigger_position_lerp_named(trigger, room, player_center, "positionMode")
+    }
+
+    /// `GetPositionLerp` for one named mode property.
+    ///
+    /// `CameraTargetTrigger` reads `positionMode`; `CameraAdvanceTargetTrigger` reads
+    /// `positionModeX` and `positionModeY` separately
+    /// (`references/Celeste.exe.cs.d/Celeste/CameraAdvanceTargetTrigger.cs:20-22`).
+    fn trigger_position_lerp_named(
+        trigger: &releste_map::TriggerData,
+        room: &releste_map::Room,
+        player_center: Vec2,
+        property: &str,
+    ) -> f32 {
         let mode = trigger
             .properties
-            .get("positionMode")
+            .get(property)
             .map(|value| value.to_ascii_lowercase())
             .unwrap_or_default();
         let (left, top, right, bottom) = Self::trigger_world_box(room, trigger);
@@ -532,7 +590,15 @@ impl GameService {
     ) -> Option<CameraAnchor> {
         let mut found = None;
         for (index, trigger) in room.triggers.iter().enumerate() {
-            if !trigger.kind.eq_ignore_ascii_case("cameraTargetTrigger") {
+            // Two trigger kinds write the same anchor fields on the player:
+            // `CameraTargetTrigger` (CameraTargetTrigger.cs:24-38) and
+            // `CameraAdvanceTargetTrigger` (CameraAdvanceTargetTrigger.cs:10-35), which
+            // differs only in using per-axis lerp strengths and position modes.
+            let is_target = trigger.kind.eq_ignore_ascii_case("cameraTargetTrigger");
+            let is_advance = trigger
+                .kind
+                .eq_ignore_ascii_case("cameraAdvanceTargetTrigger");
+            if !is_target && !is_advance {
                 continue;
             }
             if !Self::player_in_trigger(player_pos, room, trigger) {
@@ -565,9 +631,31 @@ impl GameService {
             let half = Vec2::from_f32s(BASE_WIDTH * 0.5, BASE_HEIGHT * 0.5);
             let target = Vec2::from_f32s(origin.x.to_f32() + nx, origin.y.to_f32() + ny) - half;
             let player_center = player_pos + Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H * 0.5);
-            let strength = Self::trigger_f32(trigger, "lerpStrength", 0.0)
-                * Self::trigger_position_lerp(trigger, room, player_center);
-            let lerp = Fx::from_f32(strength.clamp(0.0, 1.0));
+            let lerp = if is_advance {
+                // `CameraAdvanceTargetTrigger.OnStay` (CameraAdvanceTargetTrigger.cs:29-34):
+                // separate `lerpStrengthX` / `lerpStrengthY`, each scaled by its own
+                // `positionModeX` / `positionModeY`, then clamped to 0..1 per axis.
+                let sx = Self::trigger_f32(trigger, "lerpStrengthX", 0.0)
+                    * Self::trigger_position_lerp_named(
+                        trigger,
+                        room,
+                        player_center,
+                        "positionModeX",
+                    );
+                let sy = Self::trigger_f32(trigger, "lerpStrengthY", 0.0)
+                    * Self::trigger_position_lerp_named(
+                        trigger,
+                        room,
+                        player_center,
+                        "positionModeY",
+                    );
+                Vec2::from_f32s(sx.clamp(0.0, 1.0), sy.clamp(0.0, 1.0))
+            } else {
+                let strength = Self::trigger_f32(trigger, "lerpStrength", 0.0)
+                    * Self::trigger_position_lerp(trigger, room, player_center);
+                let uniform = Fx::from_f32(strength.clamp(0.0, 1.0));
+                Vec2::new(uniform, uniform)
+            };
             found = Some(CameraAnchor {
                 target,
                 lerp,
@@ -577,7 +665,6 @@ impl GameService {
         }
         found
     }
-
     /// The `CameraOffsetTrigger` value at a player position, if any.
     ///
     /// `references/Celeste.exe.cs.d/Celeste/CameraOffsetTrigger.cs:12-20`:
@@ -1122,6 +1209,18 @@ impl GameService {
         self.camera.position += delta * CAMERA_LERP;
     }
 
+    /// The player's world hitbox as `(top, bottom, left, right)`.
+    ///
+    /// Vanilla reads `Top`/`Bottom`/`Left`/`Right` off the entity (bottom-centre anchor,
+    /// references/Celeste.exe.cs.d/Celeste/Player.cs:605). This engine stores the hitbox
+    /// **top-left** in `pos`, so the four edges are derived from it (the ducking box is
+    /// shorter and offset, hence `box_dims`).
+    fn player_box(&self) -> (Fx, Fx, Fx, Fx) {
+        let (w, h, y_off) = self.player.box_dims();
+        let top = self.player.pos.y + Fx::from_int(y_off);
+        let left = self.player.pos.x;
+        (top, top + Fx::from_int(h), left, left + Fx::from_int(w))
+    }
     /// This tick's vanilla `Player.CameraTarget` (engine camera-center space) including the
     /// room `CameraOffset` and any `CameraTargetTrigger` / `CameraOffsetTrigger` the player is inside.
     fn camera_target_now(&self) -> Vec2 {
@@ -1144,7 +1243,13 @@ impl GameService {
             .camera_offset
             .unwrap_or_else(|| room.camera_offset_px());
         let camera_anchor = Self::camera_anchor_at(&self.session, room, self.player.pos);
-        Self::camera_target_center(room, anchor, camera_offset, camera_anchor)
+        Self::camera_target_center(
+            room,
+            anchor,
+            camera_offset,
+            camera_anchor,
+            self.player_box(),
+        )
     }
 
     /// The trigger `OnEnter` bookkeeping for `cameraOffsetTrigger`
@@ -1406,8 +1511,20 @@ impl GameService {
         let endpoint_offset = Self::camera_offset_at(&next, endpoint_hitbox)
             .unwrap_or_else(|| next.camera_offset_px());
         let endpoint_anchor = Self::camera_anchor_at(&self.session, &next, endpoint_hitbox);
-        let camera_to =
-            Self::camera_target_center(&next, player_to, endpoint_offset, endpoint_anchor);
+        // The Killbox rule needs the player's box at the glide endpoint, not the current one.
+        let endpoint_box = (
+            endpoint_hitbox.y,
+            endpoint_hitbox.y + Fx::from_f32(PLAYER_H),
+            endpoint_hitbox.x,
+            endpoint_hitbox.x + Fx::from_f32(PLAYER_W),
+        );
+        let camera_to = Self::camera_target_center(
+            &next,
+            player_to,
+            endpoint_offset,
+            endpoint_anchor,
+            endpoint_box,
+        );
         info!(
             from = %self.current_room,
             to = %next_room,
@@ -1589,6 +1706,72 @@ mod tests {
     use crate::paths::Paths;
     use releste_map::{RectDef, Tileset};
     use releste_world::EntityData;
+
+    /// A Killbox pins the camera above the pit.
+    ///
+    /// `references/Celeste.exe.cs.d/Celeste/Player.cs:893-899`:
+    /// `if (Top < entity.Bottom && Right > entity.Left && Left < entity.Right)
+    ///     result.Y = Math.Min(result.Y, entity.Top - 180f);`
+    ///
+    /// The rule keys on the **overlap**, so a player well above the box is unaffected.
+    #[test]
+    fn a_killbox_pins_the_camera_above_the_pit() {
+        let mut room = releste_map::Room {
+            name: "pit".into(),
+            bounds: RectDef {
+                x: 0.0,
+                y: 0.0,
+                w: 320.0,
+                h: 400.0,
+            },
+            ..Default::default()
+        };
+        room.entities.push(EntityData {
+            kind: "killbox".into(),
+            x: 0.0,
+            y: 300.0,
+            width: Some(320),
+            height: None,
+            id: releste_world::EntityId::generate(0, "pit", 0, 0, 300),
+            origin_x: 0.0,
+            origin_y: 0.0,
+            properties: Default::default(),
+            nodes: Vec::new(),
+        });
+        // Killbox top is 300, so the camera's top may not go past 300 - 180 = 120.
+        let camera_top = |player_y: f32| {
+            let anchor = Vec2::from_f32s(160.0, player_y);
+            let overlay = (
+                Fx::from_f32(player_y - 11.0),
+                Fx::from_f32(player_y),
+                Fx::from_f32(156.0),
+                Fx::from_f32(164.0),
+            );
+            let center =
+                GameService::camera_target_center(&room, anchor, Vec2::ZERO, None, overlay);
+            center.y.to_f32() - 90.0
+        };
+
+        // A player standing above the box: the camera follows normally and its top edge
+        // sits well above the pit.
+        let standing = camera_top(120.0);
+        // A player hanging into the box: the camera must not follow past the pit.
+        let hanging = camera_top(305.0);
+        assert!(
+            hanging <= 120.01,
+            "the camera must stop at the Killbox top (300 - 180 = 120), got {hanging}"
+        );
+        assert!(
+            standing < hanging,
+            "a player above the pit must be allowed a higher camera: {standing} vs {hanging}"
+        );
+        // Unclamped, following the hanging player would put the top at 305 - 90 = 215,
+        // i.e. 95px further down -- that is the framing the Killbox prevents.
+        assert!(
+            (hanging - 120.0).abs() < 0.01,
+            "the clamp must be exact, got {hanging}"
+        );
+    }
 
     /// Self-contained test map: one room + one player spawn point.
     ///
@@ -2405,7 +2588,13 @@ mod tests {
         // The top-left target (-112, -58) + (48, 64) = (-64, 6) sits inside the clamp box
         // x [-320, 0] / y [-184, 36], so the offset survives unchanged.
         let anchor = Vec2::from_f32s(48.0, 32.0);
-        let target = GameService::camera_target_center(room, anchor, room.camera_offset_px(), None);
+        let target = GameService::camera_target_center(
+            room,
+            anchor,
+            room.camera_offset_px(),
+            None,
+            (Fx::zero(), Fx::zero(), Fx::zero(), Fx::zero()),
+        );
         let expected = anchor + Vec2::from_f32s(48.0, 64.0);
         assert_eq!(
             target, expected,
@@ -2418,6 +2607,44 @@ mod tests {
     /// (`references/Celeste.exe.cs.d/Celeste/CameraOffsetTrigger.cs:12-20`), and a
     /// `cameraTargetTrigger` blends the target toward `Nodes[0] - (160, 90)`
     /// (`references/Celeste.exe.cs.d/Celeste/CameraTargetTrigger.cs:24-40`).
+    /// `CameraAdvanceTargetTrigger` drives the anchor **per axis**.
+    ///
+    /// `references/Celeste.exe.cs.d/Celeste/CameraAdvanceTargetTrigger.cs:29-34` sets
+    /// `CameraAnchorLerp.X` and `.Y` from separate `lerpStrengthX` / `lerpStrengthY` and
+    /// separate position modes, so a trigger can move the camera on one axis only.
+    #[test]
+    fn an_advance_target_drives_only_the_axis_it_has_strength_for() {
+        let mut doc = seam_map();
+        doc.rooms[0].bounds = RectDef {
+            x: 0.0,
+            y: 0.0,
+            w: 640.0,
+            h: 368.0,
+        };
+        doc.rooms[0].triggers = vec![releste_map::TriggerData {
+            kind: "cameraAdvanceTargetTrigger".into(),
+            x: 0.0,
+            y: 0.0,
+            width: 320.0,
+            height: 184.0,
+            properties: [
+                ("lerpStrengthX".to_string(), "1".to_string()),
+                ("lerpStrengthY".to_string(), "0".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+            nodes: vec![(400.0, 200.0)],
+        }];
+        let session = Session::from_doc(doc, "test");
+        let service = GameService::new(session, None, None, None);
+        let room = &service.session.doc.rooms[0];
+        let pos = service.player.pos;
+        let anchor = GameService::camera_anchor_at(&service.session, room, pos)
+            .expect("the spawn sits inside the trigger");
+        assert_eq!(anchor.lerp.x, Fx::one(), "the X axis is fully driven");
+        assert_eq!(anchor.lerp.y, Fx::zero(), "the Y axis is untouched");
+    }
+
     #[test]
     fn camera_triggers_change_the_target_inside_their_box() {
         let mut doc = seam_map();
@@ -2475,8 +2702,8 @@ mod tests {
             .expect("camera target trigger");
         assert_eq!(
             anchor.lerp,
-            Fx::one(),
-            "lerpStrength 1 with NoEffect position mode"
+            Vec2::new(Fx::one(), Fx::one()),
+            "lerpStrength 1 with NoEffect position mode sets both axes"
         );
         assert!(anchor.ignore_y, "xOnly sets CameraAnchorIgnoreY");
         assert!(!anchor.ignore_x, "xOnly leaves CameraAnchorIgnoreX false");
