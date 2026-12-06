@@ -516,7 +516,45 @@ pub fn migrate_v2_to_v3(doc: v2::MapDocument) -> v3::MapDocument {
 /// expressiveness, so they take the neutral value: zero camera offset (vanilla multiplies it by `(48, 32)`,
 /// `references/Celeste.exe.cs.d/Celeste/Level.cs:437-439`, so zero means "no offset"), down transitions allowed
 /// and no trigger nodes -- the migrated document behaves exactly like the v3 interpreter.
-pub fn migrate_v3_to_v4(doc: v3::MapDocument) -> crate::format::MapDocument {
+
+/// The on-disk structure when `MAP_VERSION == 4` (used only to decode old files).
+///
+/// v4 -> v5 appended `load_seed` to the **document**, so only [`v4::MapDocument`] needs a
+/// frozen copy; every other type is byte for byte identical to `crate::format` and is
+/// aliased.
+pub mod v4 {
+    use super::*;
+
+    pub use releste_world::EntityData;
+    pub type RectDef = crate::format::RectDef;
+    pub type Tileset = crate::format::Tileset;
+    pub type Decal = crate::format::Decal;
+    pub type SyncRule = crate::format::SyncRule;
+    pub type SyncMode = crate::format::SyncMode;
+    pub type Backdrop = crate::format::Backdrop;
+    pub type MapStyle = crate::format::MapStyle;
+    pub type Room = crate::format::Room;
+    pub type TriggerData = crate::format::TriggerData;
+
+    /// The v4 map document: v5 minus `load_seed`.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct MapDocument {
+        pub area: String,
+        pub rooms: Vec<Room>,
+        pub sync_rules: Vec<SyncRule>,
+        pub style: MapStyle,
+    }
+
+    /// On-disk format with the version header.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct MapDisk {
+        pub magic: [u8; 8],
+        pub version: u32,
+        pub document: MapDocument,
+    }
+}
+
+pub fn migrate_v3_to_v4(doc: v3::MapDocument) -> v4::MapDocument {
     fn backdrop(bd: v3::Backdrop) -> crate::format::Backdrop {
         crate::format::Backdrop {
             kind: bd.kind,
@@ -548,7 +586,7 @@ pub fn migrate_v3_to_v4(doc: v3::MapDocument) -> crate::format::MapDocument {
             fade_y: Vec::new(),
         }
     }
-    crate::format::MapDocument {
+    v4::MapDocument {
         area: doc.area,
         rooms: doc.rooms.into_iter().map(room).collect(),
         sync_rules: doc.sync_rules,
@@ -557,6 +595,22 @@ pub fn migrate_v3_to_v4(doc: v3::MapDocument) -> crate::format::MapDocument {
             backgrounds: doc.style.backgrounds.into_iter().map(backdrop).collect(),
             foregrounds: doc.style.foregrounds.into_iter().map(backdrop).collect(),
         },
+    }
+}
+
+/// v4 -> v5: `load_seed` appears.
+///
+/// Vanilla has a per-map `LoadSeed` (`references/Celeste.exe.cs.d/Celeste/MapData.cs:49`) that seeds
+/// the autotiler's RNG (`references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:267`). A v4 file
+/// predates the field, so it gets vanilla's "unseeded" value: 0 keeps every old map
+/// byte-identical in appearance instead of silently re-rolling its tile variants.
+pub fn migrate_v4_to_v5(doc: v4::MapDocument) -> crate::format::MapDocument {
+    crate::format::MapDocument {
+        area: doc.area,
+        rooms: doc.rooms,
+        sync_rules: doc.sync_rules,
+        style: doc.style,
+        load_seed: 0,
     }
 }
 
@@ -607,8 +661,8 @@ pub fn migrate(version: u32, bytes: &[u8]) -> Result<crate::format::MapDocument,
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v3_to_v4(migrate_v2_to_v3(migrate_v1_to_v2(
-                disk.document,
+            Ok(migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(
+                migrate_v1_to_v2(disk.document),
             ))))
         }
         2 => {
@@ -616,14 +670,23 @@ pub fn migrate(version: u32, bytes: &[u8]) -> Result<crate::format::MapDocument,
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v3_to_v4(migrate_v2_to_v3(disk.document)))
+            Ok(migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(
+                disk.document,
+            ))))
         }
         3 => {
             let disk: v3::MapDisk = bincode::deserialize(bytes).map_err(crate::MapError::Parse)?;
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v3_to_v4(disk.document))
+            Ok(migrate_v4_to_v5(migrate_v3_to_v4(disk.document)))
+        }
+        4 => {
+            let disk: v4::MapDisk = bincode::deserialize(bytes).map_err(crate::MapError::Parse)?;
+            if disk.magic != *crate::format::MAP_MAGIC {
+                return Err(crate::MapError::InvalidMagic);
+            }
+            Ok(migrate_v4_to_v5(disk.document))
         }
         v => Err(crate::MapError::UnsupportedVersion { found: v }),
     }
@@ -802,6 +865,29 @@ pub mod fixtures {
                 foregrounds: doc.style.foregrounds.iter().map(backdrop).collect(),
             },
         }
+    }
+
+    /// Drop what v5 added from the current document to get its v4 form.
+    ///
+    /// v5 only appended `load_seed` to the document, so every room and style is reused as-is.
+    pub fn downgrade_to_v4(doc: &Current) -> v4::MapDocument {
+        v4::MapDocument {
+            area: doc.area.clone(),
+            rooms: doc.rooms.clone(),
+            sync_rules: doc.sync_rules.clone(),
+            style: doc.style.clone(),
+        }
+    }
+
+    /// Write a v4 document to on-disk bytes (including the version header) -- the golden
+    /// fixture for the v5 migration.
+    pub fn to_v4_bytes(doc: &Current) -> Vec<u8> {
+        let disk = v4::MapDisk {
+            magic: *crate::format::MAP_MAGIC,
+            version: 4,
+            document: downgrade_to_v4(doc),
+        };
+        bincode::serialize(&disk).expect("v4 fixture must serialize")
     }
 
     /// Write a v3 document to on-disk bytes (including the version header) -- the golden fixture for the v4 migration.

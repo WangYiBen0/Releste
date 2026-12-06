@@ -59,7 +59,7 @@ pub const MAP_MAGIC: &[u8; 8] = b"RELMAP\x00\x00";
 ///
 /// v4: room camera offset (`cameraOffsetX` / `cameraOffsetY`), `disableDownTransition`,
 /// trigger nodes and backdrop fade-in / FadeX / FadeY data.
-pub const MAP_VERSION: u32 = 4;
+pub const MAP_VERSION: u32 = 5;
 
 /// Complete structure of a `.map` file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -72,6 +72,19 @@ pub struct MapDocument {
     /// Area-level style: clear color and parallax background (appended in v2).
     #[serde(default)]
     pub style: MapStyle,
+    /// Vanilla `MapData.LoadSeed` (`references/Celeste.exe.cs.d/Celeste/MapData.cs:49`), appended in v5.
+    ///
+    /// Vanilla pushes it as the autotiler's RNG state once per level load
+    /// (`references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:267` `Calc.PushRandom(mapData.LoadSeed)`), which is
+    /// what makes tile variants and animation phases **stable across reloads while still
+    /// matching vanilla for a given map**: the seed is map data, not a clock.
+    ///
+    /// The engine currently derives variant choice from a position hash instead (see
+    /// `crate::autotiler`); this field is what a future port needs to reproduce the exact
+    /// vanilla sequence, and it is carried now so that conversion does not cost another
+    /// schema version.
+    #[serde(default)]
+    pub load_seed: i32,
 }
 
 /// Style of a single map (from the vanilla `<Style>` element in `MapData`).

@@ -163,6 +163,7 @@ mod tests {
 
     fn sample() -> MapDocument {
         MapDocument {
+            load_seed: 0,
             area: "Test".into(),
             rooms: vec![crate::format::Room {
                 name: "lvl_0".into(),
@@ -309,6 +310,41 @@ mod tests {
         assert!(got.exclude_from.is_empty());
         assert!(got.instant_in);
         assert!(!got.instant_out);
+    }
+
+    /// E.11 (golden): a v4 file has no `load_seed`, so the migration supplies vanilla's
+    /// unseeded value while every other field survives.
+    #[test]
+    fn v4_fixture_still_loads_and_migrates() {
+        let mut map = sample();
+        map.load_seed = 12345;
+        // The fixture drops the field entirely; everything else is the current schema.
+        let bytes = fixtures::to_v4_bytes(&map);
+        let loaded = load_map_bytes(&bytes).expect("v4 must migrate");
+        assert_eq!(loaded.area, map.area);
+        assert_eq!(
+            loaded.load_seed, 0,
+            "a v4 file predates LoadSeed, so it takes the neutral seed"
+        );
+        assert_eq!(loaded.rooms.len(), map.rooms.len());
+        assert_eq!(loaded.rooms[0].name, map.rooms[0].name);
+        assert_eq!(loaded.rooms[0].tiles, map.rooms[0].tiles);
+        assert_eq!(loaded.style, map.style);
+    }
+
+    /// A current (v5) file keeps its seed across a write/read roundtrip.
+    #[test]
+    fn load_seed_survives_a_roundtrip() {
+        let mut map = sample();
+        map.load_seed = -987654;
+        let dir = std::env::temp_dir().join(format!("releste-seed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("seed.map");
+        save_map(&map, &path).expect("write");
+        let bytes = std::fs::read(&path).expect("read back");
+        let _ = std::fs::remove_dir_all(&dir);
+        let loaded = load_map_bytes(&bytes).expect("v5 must load");
+        assert_eq!(loaded.load_seed, -987654);
     }
 
     /// E.11 (golden): a v3 file has no camera offset, `disableDownTransition` or trigger nodes, so those take the

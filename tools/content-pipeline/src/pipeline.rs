@@ -812,6 +812,9 @@ impl Pipeline {
             // Not synchronized by default: if a map needs sync, the author declares it explicitly.
             sync_rules: Vec::new(),
             style,
+            // Vanilla MapData.LoadSeed (references/Celeste.exe.cs.d/Celeste/MapData.cs:49). The
+            // converter will fill it from the source map once the autotiler consumes it.
+            load_seed: 0,
         }
     }
 

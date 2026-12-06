@@ -1632,6 +1632,7 @@ mod tests {
                 backgrounds: vec![backdrop],
                 ..Default::default()
             },
+            load_seed: 0,
         }
     }
 

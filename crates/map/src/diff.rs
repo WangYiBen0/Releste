@@ -249,6 +249,7 @@ mod tests {
             rooms,
             sync_rules: vec![],
             style: crate::format::MapStyle::default(),
+            load_seed: 0,
         }
     }
 
@@ -296,6 +297,7 @@ mod tests {
             rooms: vec![],
             sync_rules: vec![],
             style: crate::format::MapStyle::default(),
+            load_seed: 0,
         };
         let b = a.clone();
         let patches = diff(&a, &b);

@@ -122,6 +122,7 @@ impl Editor {
                 rooms: Vec::new(),
                 sync_rules: Vec::new(),
                 style: releste_map::MapStyle::default(),
+                load_seed: 0,
             },
             path: None,
             dirty: false,
