@@ -339,6 +339,8 @@ impl GameApp {
                     debug!(line = self.console.input(), "console completion");
                     self.console.end();
                 }
+                KeyCode::KeyP if ctrl => self.console.previous(),
+                KeyCode::KeyN if ctrl => self.console.next(),
                 KeyCode::KeyR if ctrl => self.console.start_search(),
                 KeyCode::KeyW if ctrl => self.console.delete_word_back(),
                 KeyCode::KeyU if ctrl => self.console.kill_to_start(),

@@ -97,6 +97,8 @@ impl Decoder {
             b'\r' | b'\n' => Some(Event::Submit),
             b'\t' => Some(Event::Complete),
             0x7f | 0x08 => Some(Event::Backspace),
+            0x10 => Some(Event::Up),   // Ctrl+P, readline's previous-history
+            0x0e => Some(Event::Down), // Ctrl+N, readline's next-history
             0x12 => Some(Event::Search),
             0x17 => Some(Event::KillWord),
             0x15 => Some(Event::KillStart),
@@ -123,10 +125,13 @@ impl Decoder {
             end -= 1;
         }
         if end == 0 {
-            if self.pending.len() >= 4 {
-                self.pending.clear();
-            }
-            return None;
+            // An invalid leading byte. Drop **one** byte and resynchronise: clearing the
+            // whole buffer would silently swallow whatever legitimately followed it (a
+            // terminal can send a stray byte, and losing the next 16 bytes of typing is
+            // both invisible and maddening). Only give up if the buffer is somehow still
+            // undecodable after that, which means it is not a text stream at all.
+            self.pending.remove(0);
+            return self.next_event();
         }
         let text = String::from_utf8_lossy(&self.pending[..end]).into_owned();
         self.pending.drain(..end);
@@ -142,9 +147,23 @@ impl Decoder {
             self.pending.remove(0);
             return Some(Event::Interrupt);
         }
+        // A CSI sequence is short: parameters, a few intermediate bytes, one final byte.
+        // Cap the scan so a malformed stream (ESC [ followed by megabytes of digits,
+        // which is exactly what a corrupted terminal can emit) cannot leave the decoder
+        // permanently hungry: without the cap the connection would never produce another
+        // event and the pending buffer would grow without bound.
+        const MAX_CSI: usize = 16;
         let mut end = 2;
-        while end < self.pending.len() && !(0x40..=0x7e).contains(&self.pending[end]) {
+        while end < self.pending.len()
+            && end < 2 + MAX_CSI
+            && !(0x40..=0x7e).contains(&self.pending[end])
+        {
             end += 1;
+        }
+        if end >= 2 + MAX_CSI {
+            // Malformed: treat as cancel and drop the ESC so the rest can be decoded.
+            self.pending.remove(0);
+            return Some(Event::Interrupt);
         }
         if end >= self.pending.len() {
             return None;
@@ -434,6 +453,35 @@ mod tests {
         assert_eq!(decode(b"\x05"), vec![Event::LineEnd]);
         assert_eq!(decode(b"\r"), vec![Event::Submit]);
         assert_eq!(decode(b"\n"), vec![Event::Submit]);
+    }
+
+    /// A stray invalid byte must not swallow the text after it.
+    ///
+    /// The decoder used to clear the whole pending buffer once it grew past four bytes,
+    /// so one bad byte could silently eat up to 16 bytes of typing.
+    #[test]
+    fn an_invalid_byte_only_drops_itself() {
+        let mut d = Decoder::default();
+        assert!(d.feed(&[0xFF]).is_empty());
+        assert_eq!(d.feed(b"hello"), vec![Event::Text("hello".into())]);
+    }
+
+    /// A malformed CSI sequence must not wedge the decoder.
+    ///
+    /// `ESC [` followed by an unbounded run of parameter bytes used to scan forever: the
+    /// connection then produced no events at all and the pending buffer grew without limit.
+    #[test]
+    fn a_malformed_csi_does_not_wedge_the_decoder() {
+        let mut d = Decoder::default();
+        let mut junk = vec![0x1b, b'['];
+        junk.extend(std::iter::repeat(b'1').take(4096));
+        let events = d.feed(&junk);
+        assert!(
+            events.iter().any(|e| *e == Event::Interrupt),
+            "a runaway CSI must be reported, got {events:?}"
+        );
+        // And the stream still works afterwards.
+        assert_eq!(d.feed(b"ok"), vec![Event::Text("ok".into())]);
     }
 
     #[test]

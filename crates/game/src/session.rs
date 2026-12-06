@@ -1421,10 +1421,12 @@ impl Session {
     /// any camera movement changes the whole layout. The counts are tiny (4 background
     /// images x a few tiles each), so the rebuild cost is negligible.
     ///
-    /// Layers: the background draws after all tiles ([`Layer::Background`] = -1000 <
-    /// [`Layer::BgTiles`] = -500), and the foreground sits above the player and effects
-    /// ([`Layer::Foreground`] = 500 > [`Layer::Effects`] = 300), matching the front/back
-    /// layering of vanilla `Backdrop`.
+    /// Layers, named rather than spelled out so the numbers cannot drift: the background
+    /// sorts before every in-level layer ([`Layer::Background`] < [`Layer::BgTiles`]), and
+    /// the foreground sorts after all of them ([`Layer::Foreground`] > [`Layer::Effects`]),
+    /// which is the front/back split vanilla gets from its two `BackdropRenderer`s
+    /// (`references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:48-49`). See [`Layer`] for the
+    /// actual values.
     ///
     /// Build backdrop draws with the render camera for wrapping and the unshaken,
     /// unfloored camera-left X for Snow.Update's FadeX sample.
@@ -1887,10 +1889,10 @@ impl Session {
                 "introCar" => {
                     // Vanilla uses two images: body (Depth 1) + wheels (Depth 3), both with
                     // the **bottom center** anchored at the position.
-                    for (name, layer) in [
-                        ("scenery\\car\\wheels", Layer::Entities.value()),
-                        ("scenery\\car\\body", Layer::Entities.value() + 1),
-                    ] {
+                    // `layer = -Depth`: body is Depth 1 (behind), wheels Depth 3 (in
+                    // front), both from references/Celeste.exe.cs.d/Celeste/IntroCar.cs:20,41.
+                    for (name, layer) in [("scenery\\car\\body", -1), ("scenery\\car\\wheels", -3)]
+                    {
                         let Some((group, part)) = self.atlas.sprite(name) else {
                             if self.warn_once(&format!("missing:{name}")) {
                                 warn!(sprite = name, "sprite not found in atlas; skipping it");
@@ -1923,7 +1925,7 @@ impl Session {
                     let top_left = anchor - Vec2::from_f32s(lw * 0.5, lh);
                     out.push(
                         SpriteDraw::new(id, top_left, Vec2::from_f32s(lw, lh), uv)
-                            .with_layer(Layer::Entities.value())
+                            .with_layer(entity_layer(&e.kind))
                             .with_color(WHITE),
                     );
                 }
@@ -1932,7 +1934,7 @@ impl Session {
                     let top_left = anchor - Vec2::from_f32s(w * 0.5, h * 0.5);
                     out.push(
                         SpriteDraw::new(id, top_left, Vec2::from_f32s(w, h), uv)
-                            .with_layer(Layer::Entities.value())
+                            .with_layer(entity_layer(&e.kind))
                             .with_color(WHITE),
                     );
                 }
@@ -2308,6 +2310,29 @@ fn merge_room_grid(
     merged
 }
 
+/// Draw layer for one map entity, derived from its vanilla `Depth`.
+///
+/// The engine sorts layers **ascending** while Monocle sorts depths **descending**
+/// (`references/Celeste.exe.cs.d/Monocle/EntityList.cs:26`), so `layer = -Depth` reproduces the
+/// original occlusion. Entities that never set a depth keep `Entity.Depth = 0`, i.e.
+/// `Layer::Entities`.
+///
+/// This matters for more than tidiness: `FlutterBird` sits at `-9999`, which is in front of
+/// the player (`0`), while `Lamp` (`5`) and the intro car body (`1`) / wheels (`3`) sit
+/// behind it. Bucketing all of them at `Entities` drew the birds behind Madeline and the
+/// lamps in front of her -- both backwards.
+///
+/// Sources, one per arm: `references/Celeste.exe.cs.d/Celeste/FlutterBird.cs:34` (-9999),
+/// `references/Celeste.exe.cs.d/Celeste/Lamp.cs:13` (5),
+/// `references/Celeste.exe.cs.d/Celeste/IntroCar.cs:20,41` (body 1, wheels 3).
+fn entity_layer(kind: &str) -> i32 {
+    match kind {
+        "flutterbird" => 9_999, // -(-9999)
+        "lamp" => -5,
+        "introCar" => -1,
+        _ => Layer::Entities.value(),
+    }
+}
 fn push_tiles(
     out: &mut Vec<SpriteDraw>,
     room: &Room,
@@ -3549,6 +3574,37 @@ mod tests {
             (0, 1),
             "the merged grid sees the empty neighbour room and marks the wall end"
         );
+    }
+
+    /// Entities must use their own vanilla depth, not one shared bucket.
+    ///
+    /// `FlutterBird` sits at `-9999` (`references/Celeste.exe.cs.d/Celeste/FlutterBird.cs:34`), in
+    /// **front of** the player (`0`), while `Lamp` (`references/Celeste.exe.cs.d/Celeste/Lamp.cs:13`, `5`)
+    /// and the intro car body/wheels (`references/Celeste.exe.cs.d/Celeste/IntroCar.cs:20,41`, `1`/`3`)
+    /// sit **behind** her. Putting them all at one layer drew birds behind Madeline and
+    /// lamps in front of her.
+    #[test]
+    fn entities_use_their_vanilla_depth() {
+        let player = Layer::Player.value();
+        // Depth -9999 sorts *after* 0 in vanilla's descending order, so the bird is drawn
+        // later and therefore sits in front of Madeline; a layer larger than the player's
+        // means the same thing here (ascending sort).
+        assert!(
+            entity_layer("flutterbird") > player,
+            "a FlutterBird (-9999) draws in front of the player"
+        );
+        // Depth 5 and 1 are drawn *before* 0 in vanilla, i.e. behind the player.
+        assert!(
+            entity_layer("lamp") < player,
+            "a Lamp (5) draws behind the player"
+        );
+        assert!(
+            entity_layer("introCar") < player,
+            "the intro car (1) draws behind the player"
+        );
+        assert!(entity_layer("flutterbird") > entity_layer("lamp"));
+        // An entity with no depth keeps Entity.Depth = 0.
+        assert_eq!(entity_layer("someUnknownKind"), Layer::Entities.value());
     }
 
     /// A 4x4 room with a solid row on row 1.

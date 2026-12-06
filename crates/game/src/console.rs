@@ -32,6 +32,12 @@ use std::collections::VecDeque;
 /// limit in a long headless run.
 const MAX_HISTORY: usize = 500;
 
+/// Largest `step` argument accepted, in ticks.
+///
+/// Roughly three minutes of simulation at 60Hz: long enough to be useful for inspection,
+/// short enough that a typo cannot freeze the process for hours.
+const MAX_STEP_TICKS: u32 = 10_000;
+
 /// One entry of the command registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Command {
@@ -634,9 +640,17 @@ impl Console {
                     outcome.output = "stepping 1 tick".into();
                 }
                 Some(arg) => match arg.parse::<u32>() {
-                    Ok(n) if n > 0 => {
+                    // A cap matters: the host runs the ticks in a tight loop, so an
+                    // unbounded value would freeze the process for hours with no way to
+                    // interrupt it (the command channel is drained outside that loop).
+                    Ok(n) if n > 0 && n <= MAX_STEP_TICKS => {
                         outcome.action.step = Some(n);
                         outcome.output = format!("stepping {n} tick(s)");
+                    }
+                    Ok(n) if n > MAX_STEP_TICKS => {
+                        outcome.ok = false;
+                        outcome.output =
+                            format!("step is capped at {MAX_STEP_TICKS} ticks (asked for {n})");
                     }
                     _ => {
                         outcome.ok = false;
@@ -653,10 +667,6 @@ impl Console {
         }
         if !outcome.output.is_empty() {
             self.echo_line(outcome.output.clone());
-        }
-        if !outcome.action.close {
-            self.echo_line(format!("> {}", self.input));
-            self.echo.pop_back();
         }
         outcome
     }

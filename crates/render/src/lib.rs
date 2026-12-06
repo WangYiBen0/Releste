@@ -55,15 +55,14 @@ pub use gpu::{GpuRenderer, GpuRendererConfig, RenderError};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(i32)]
 pub enum Layer {
-    /// Parallax background.
+    /// Parallax background: behind every in-level layer.
     ///
-    /// Vanilla composites it **after** the whole gameplay buffer, into a cleared level
-    /// target: `Background.Render(this)` runs after `GameplayRenderer` and `Lighting`
-    /// (`references/Celeste.exe.cs.d/Celeste/Level.cs:2028-2034`), so a background sprite does cover
-    /// solid tiles. In practice a backdrop covers the old room during a transition, which
-    /// is exactly what the vanilla order produces, so keeping it behind the room here is
-    /// a declared deviation (see `docs/player-parity.md`): it only differs for a backdrop
-    /// that is drawn over map geometry.
+    /// Vanilla reaches the same result through compositing order rather than depth: it
+    /// clears the level target with `BackgroundColor`, draws `Background.Render`
+    /// (`references/Celeste.exe.cs.d/Celeste/Level.cs:2033-2034`), and only then layers the gameplay
+    /// buffer on top (`Distort.Render(...)`, `references/Celeste.exe.cs.d/Celeste/Level.cs:2035`). So the
+    /// background is genuinely *under* the tiles, and sorting it first here is faithful --
+    /// this is not a deviation.
     Background = -40_000,
     /// Background tiles: vanilla `BackgroundTiles.Depth = 10000`.
     BgTiles = -10_000,

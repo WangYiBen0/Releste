@@ -81,9 +81,9 @@ Ordered by how quickly a player would notice, not by difficulty.
 - **Draw order**: layers are `-vanilla_depth`, so the solid tiles now draw **in front
   of** the player, like vanilla (`SolidTiles.Depth = -10000`, drawn last by
   `EntityList.CompareDepth`). Dust goes to `Level.Particles` (-8000): over the player,
-  under the walls. The one deviation left is the parallax background, which stays
-  behind the room here although vanilla renders it after the gameplay buffer
-  (references/Celeste.exe.cs.d/Celeste/Level.cs:2028-2034).
+  under the walls. The parallax background also sorts behind the room, which matches
+  vanilla: it clears the level target, draws the background, and only then layers the
+  gameplay buffer on top (references/Celeste.exe.cs.d/Celeste/Level.cs:2033-2035).
 - **Autotiler RNG**: variant and animation-frame choice use a position hash
   instead of `Calc.PushRandom(LoadSeed)` (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:267).
   `MapDocument::load_seed` now carries the vanilla value (schema v5), so switching the
