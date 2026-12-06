@@ -56,6 +56,9 @@ const SOURCES: [&str; 4] = [
     "particles\\smoke3",
 ];
 
+/// `2 * pi` in Q16.16, the range `Calc.Random.NextAngle()` covers.
+const FX_TWO_PI: i32 = 411_775;
+
 /// `pi / 2` in Q16.16.
 const PI_OVER_2: Fx = Fx::from_bits(102_944);
 
@@ -128,6 +131,8 @@ struct Particle {
     start_size: Fx,
     /// Index into [`SOURCES`].
     source: u8,
+    /// Spin angle in radians (`ParticleType.RotationModes.Random` -> `Calc.Random.NextAngle()`).
+    rotation: Fx,
 }
 
 impl Particle {
@@ -141,6 +146,7 @@ impl Particle {
             size: Fx::zero(),
             start_size: Fx::zero(),
             source: 0,
+            rotation: Fx::zero(),
         }
     }
 }
@@ -263,6 +269,8 @@ impl ParticleSystem {
             size,
             start_size: size,
             source: self.rng.next_below(SOURCES.len() as u32) as u8,
+            // `Calc.Random.NextAngle()`: a full turn in radians.
+            rotation: self.rng.next_fx() * Fx::from_bits(FX_TWO_PI),
         };
     }
 
@@ -365,14 +373,26 @@ impl ParticleSystem {
             };
             let (top_left, quad) =
                 particle_quad((px, py), (fw, fh), origin, particle.size.to_f32());
+            // `RotationModes.Random` (references/Celeste.exe.cs.d/Celeste/ParticleTypes.cs:37) sets
+            // `particle.Rotation = Calc.Random.NextAngle()`. `SpriteDraw` rotates about its
+            // top-left corner, so shift the anchor by the rotated half-extent to spin about
+            // the centre, which is where vanilla rotates (`Source.Center`).
+            let angle = particle.rotation.to_f32();
+            let (sin, cos) = angle.sin_cos();
+            let (hw, hh) = (quad.0 * 0.5, quad.1 * 0.5);
+            let anchor = (
+                top_left.0 + hw - (hw * cos - hh * sin),
+                top_left.1 + hh - (hw * sin + hh * cos),
+            );
             out.push(
                 SpriteDraw::new(
                     atlas_id,
-                    Vec2::from_f32s(top_left.0, top_left.1),
+                    Vec2::from_f32s(anchor.0, anchor.1),
                     Vec2::from_f32s(quad.0, quad.1),
                     uv,
                 )
-                .with_layer(layer),
+                .with_layer(layer)
+                .with_rotation(angle),
             );
         }
     }
