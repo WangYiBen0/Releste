@@ -1614,6 +1614,62 @@ impl Session {
         self.doc.style.darkness_alpha
     }
 
+    /// Solid-tile occupancy covering every room, in the level's tile grid.
+    ///
+    /// Vanilla's light occluders come from two sources: `LightOcclude` components and the
+    /// level's solid tile grid, scanned for exposed surfaces
+    /// (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:269-427`). This engine has no
+    /// `LightOcclude` component but does hold the same solid data, so the grid itself is
+    /// handed to the renderer as the occluder -- the equivalence is documented on
+    /// [`releste_render::lighting::Occluders`].
+    pub fn occluders(&self) -> releste_render::lighting::Occluders {
+        let tile = sprites::TILE_PX as f32;
+        let room_tiles = |r: &Room| {
+            (
+                (r.bounds.x / tile).round() as i32,
+                (r.bounds.y / tile).round() as i32,
+                (r.bounds.w / tile).round() as i32,
+                (r.bounds.h / tile).round() as i32,
+            )
+        };
+        let mut bounds = self.doc.rooms.iter().map(room_tiles);
+        let Some(first) = bounds.next() else {
+            return releste_render::lighting::Occluders::default();
+        };
+        let (mut min_x, mut min_y, mut max_x, mut max_y) =
+            (first.0, first.1, first.0 + first.2, first.1 + first.3);
+        for (x, y, w, h) in bounds {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x + w);
+            max_y = max_y.max(y + h);
+        }
+        let (width, height) = ((max_x - min_x).max(1) as u32, (max_y - min_y).max(1) as u32);
+        let mut tiles = vec![0u8; (width as usize) * (height as usize)];
+        for room in &self.doc.rooms {
+            let (ox, oy, _, _) = room_tiles(room);
+            for ty in 0..room.tiles.height {
+                for tx in 0..room.tiles.width {
+                    if room.tiles.get(tx, ty).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let gx = (ox - min_x) + tx as i32;
+                    let gy = (oy - min_y) + ty as i32;
+                    if gx < 0 || gy < 0 || gx >= width as i32 || gy >= height as i32 {
+                        continue;
+                    }
+                    tiles[(gy as usize) * (width as usize) + gx as usize] = 1;
+                }
+            }
+        }
+        releste_render::lighting::Occluders {
+            tiles,
+            width,
+            height,
+            origin: Vec2::from_f32s(min_x as f32 * tile, min_y as f32 * tile),
+            tile_size: tile,
+        }
+    }
     /// Every light source in `room`, in world space.
     ///
     /// Only entity kinds that own a `VertexLight` in vanilla contribute. That is a short
@@ -1962,6 +2018,18 @@ impl Session {
                 }
                 continue;
             };
+            // Only warn about a frozen frame when there **is** a frame to freeze. A kind
+            // that has a sprite but no simulation would otherwise look alive while being
+            // scenery, which is the failure mode this warning exists to prevent
+            // (docs/implementation-status.md).
+            if !sprites::is_simulated(&e.kind) && self.warn_once(&format!("static-only:{}", e.kind))
+            {
+                warn!(
+                    kind = %e.kind,
+                    room = %room.name,
+                    "entity is drawn as a static frame only; its behaviour is not implemented"
+                );
+            }
             let Some((group, sprite)) = self.atlas.sprite(name) else {
                 if self.warn_once(&format!("missing:{}", e.kind)) {
                     warn!(kind = %e.kind, sprite = name, "sprite not found in atlas; skipping it");
@@ -3001,6 +3069,12 @@ fn push_grass_banners(
             f32::from(sprite.w),
             f32::from(sprite.h),
         );
+        // Vanilla slices by `texture.Height` (`references/Celeste.exe.cs.d/Celeste/Decal.cs:373-382`), and
+        // `MTexture.Height` is the **frame** height when the atlas entry carries frame
+        // attributes (`references/Celeste.exe.cs.d/Monocle/Atlas.cs:69-73`, `MTexture.cs:91-98`). Grass entries do
+        // carry them (`frame_w = frame_h = 8`), so the slice count is 8, not the 5px of art.
+        // Slices past the trimmed art clamp to nothing and are skipped by the loop below.
+        let _ = h;
         let count = fh.max(1.0);
         let sx = decal.scale_x.abs();
         let sy = decal.scale_y.abs();

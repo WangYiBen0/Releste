@@ -1060,6 +1060,9 @@ impl GameService {
             alpha,
             lights: self.session.lights_in_room(room_index),
             blooms: self.session.blooms_in_room(room_index),
+            // The tile grid stands in for vanilla's `LightOcclude` pass; see
+            // `Session::occluders`.
+            occluders: self.session.occluders(),
         }
     }
 

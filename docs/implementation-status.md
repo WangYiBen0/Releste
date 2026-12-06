@@ -1,0 +1,124 @@
+# Implementation status: half-finished systems
+
+This is the **honest inventory** of systems that are partially in the engine. A system
+listed here is not claiming parity: read the note before trusting the behaviour.
+
+Rule for adding an entry: if the engine draws something but does not simulate it, or
+simulates part of a vanilla feature, it belongs here. Silent partial support is the
+failure mode this file exists to prevent (AGENTS.md 15.9).
+
+`docs/player-parity.md` covers the player specifically; this file covers everything
+else.
+
+---
+
+## Legend
+
+| Mark | Meaning |
+|---|---|
+| `drawn` | Something is rendered for it |
+| `sim` | Simulation behaviour exists |
+| `data` | Map data / format carries it |
+| `warn` | Reports itself as unsupported at runtime |
+
+---
+
+## Entities
+
+An entity marked `drawn` but not `sim` renders a **static frame** and does nothing else.
+That is a placeholder, not an implementation -- see the note on each row.
+
+| Kind | drawn | sim | Notes |
+|---|---|---|---|
+| `player` | yes | yes | See `docs/player-parity.md` for the state gaps. |
+| `lamp` | yes | yes | Static scenery; vanilla adds only a `BloomPoint`
+  (`references/Celeste.exe.cs.d/Celeste/Lamp.cs:18`), which the lighting system renders. |
+| `introCar` | yes | partial | Body + wheels drawn. Vanilla's `IntroCar` also has a
+  collision body and a wake-up trigger; neither is simulated. |
+| `wire` | yes | yes | Own renderer (16-segment Bezier, `Wire.cs:32-43`). |
+| `introCrusher` | yes | partial | Autotiled box is drawn (`IntroCrusher.cs:23`); the
+  crushing movement is not simulated. |
+| `bridge` | yes | partial | Planks drawn; the sag/wobble state is not simulated. |
+| `flutterbird` | yes | **no** | Draws `idle00` **forever**. Vanilla animates and flees
+  (`references/Celeste.exe.cs.d/Celeste/FlutterBird.cs`). Static image = placeholder. |
+| `bird` | yes | **no** | Draws `crow00` forever. Vanilla flies a path, carries a player
+  and carries a `VertexLight` (`BirdNPC.cs:79`). The light is currently attached
+  separately by the lighting system, not by a simulated entity. |
+| `npc` | **no** | no | No sprite mapping; warns once and skips. |
+| `hahaha` | no | no | Deliberately draws nothing at spawn (`Hahaha.cs:19`); no simulation. |
+| `jumpThru` | **no** | no | Warns `no built-in sprite`; collision has no `JumpThru` kind either |
+| `trigger` | n/a | partial | See below. |
+
+**Known placeholder risk**: `flutterbird` and `bird` are the two entities that look
+alive but are frozen. If you see them in a room, they are scenery.
+
+---
+
+## Triggers
+
+`crates/game/src/triggers.rs` classifies what the engine acts on. Everything else warns
+once per kind.
+
+| Kind | Fires | Notes |
+|---|---|---|
+| `eventTrigger` | log only | No cutscene host yet, so the event name is recorded and
+  logged; nothing plays. |
+| `changeRespawnTrigger` | **yes** | Actually moves the respawn point. |
+| `musicTrigger` | log only | No music runtime wired to it. |
+| `altMusicTrigger` | log only | Same. |
+| `windTrigger` | log only | `Level.Wind` is not modelled, so the pattern is recorded
+  but not applied. |
+| all other 14 kinds | **warn** | `bloomFadeTrigger`, `lightFadeTrigger`,
+  `musicFadeTrigger`, `ambienceParamTrigger`, `checkpointBlockerTrigger`,
+  `creditsTrigger`, `interactTrigger`, `lookoutBlocker`, `minitextboxTrigger`,
+  `noRefillTrigger`, `oshiroTrigger`, `respawnTargetTrigger`, `stopBoostTrigger`,
+  `windAttackTrigger`. Data is inert but no longer silent. |
+
+---
+
+## Rendering
+
+| System | Status | Notes |
+|---|---|---|
+| Sprite / tile batching | done | `crates/render/src/batch.rs` |
+| Offscreen 320x180 + blit | done | World pixel grid survives any window size |
+| Lighting (holes + bloom) | partial | See `docs/lighting.md` |
+| Bloom | **no** | Vanilla has a full bloom pipeline (`BloomRenderer.cs`); only the
+  lighting glow exists here. |
+| Displacement | **no** | `DisplacementRenderer` (water wobble, `SlashFx`) is absent. |
+| Glitch | **no** | `Glitch.Apply` absent. |
+| Color grading | **no** | `ColorGrade` absent. |
+| Water / mirror / glass surfaces | **no** | Their renderers are absent. |
+| Backdrop subtypes | partial | Only `parallax` + snow; the rest warn once |
+  (`docs/player-parity.md` 2). |
+
+---
+
+## Audio
+
+| System | Status | Notes |
+|---|---|---|
+| kira mixer + decoded samples | done | `crates/audio` |
+| FMOD plugin path | optional | User-provided library only (AGENTS.md 4.7) |
+| Positional / snapshot / ducking | **no** | Vanilla leans on FMOD snapshots. |
+
+---
+
+## World / session
+
+| System | Status | Notes |
+|---|---|---|
+| Death and respawn | **no** | No death state; falling out is clamped (`docs/player-parity.md` 2). |
+| `Level.Wind` | **no** | Wind zones and their drift are inert. |
+| Flags / session flags | **no** | Nothing gates on flags yet. |
+| `objtiles` layer | **no** | Not in the map format, so not drawn. |
+| `Filler` (room gaps) | **no** | Not in the map format. |
+| Cutscenes (Lua) | partial | `crates/script` exists; no scene drives it yet. |
+
+---
+
+## How to keep this honest
+
+When you implement part of something, update the row in the same commit. When you
+notice a system draws without simulating, add it here rather than leaving it to be
+discovered by a player.

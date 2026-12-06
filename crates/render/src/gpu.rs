@@ -189,6 +189,12 @@ pub struct GpuRenderer {
     blit_rect_buffer: wgpu::Buffer,
     /// Lighting uniform: darkness alpha, camera corner, and up to [\`MAX_LIGHTS\`] sources.
     blit_lights_buffer: wgpu::Buffer,
+    /// Solid-tile occupancy used as the light occluder (see `lighting::Occluders`).
+    blit_occlusion_buffer: wgpu::Buffer,
+    blit_tiles_buffer: wgpu::Buffer,
+    blit_tiles_capacity: usize,
+    /// Kept so the bind group can be rebuilt when the occluder buffer grows.
+    blit_layout: wgpu::BindGroupLayout,
 }
 
 impl GpuRenderer {
@@ -501,6 +507,26 @@ impl GpuRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         // The game rect in NDC, rewritten every frame from `camera.game_area`.
@@ -518,6 +544,21 @@ impl GpuRenderer {
             label: Some("blit-lights"),
             size: (2 * 16 + 64 * 3 * 16) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Occluder grid: (origin xy, tile size, unused) + (size xy, 0, 0).
+        let blit_occlusion_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("blit-occlusion"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Tile occupancy, 1 = solid. Grown on demand when a bigger level is loaded.
+        let blit_tiles_capacity = 4096usize;
+        let blit_tiles_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("blit-tiles"),
+            size: (blit_tiles_capacity * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let blit_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -539,6 +580,14 @@ impl GpuRenderer {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: blit_lights_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: blit_occlusion_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: blit_tiles_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -595,9 +644,91 @@ impl GpuRenderer {
             blit_sampler,
             blit_rect_buffer,
             blit_lights_buffer,
+            blit_occlusion_buffer,
+            blit_tiles_buffer,
+            blit_tiles_capacity,
+            blit_layout: blit_bgl,
         })
     }
 
+    /// Rebuild the blit bind group after the occluder buffer was reallocated.
+    ///
+    /// A bind group pins the buffers it was created with, so replacing the storage buffer
+    /// means recreating the group.
+    fn rebuild_blit_bind_group(&mut self) {
+        self.blit_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("blit-bind-group"),
+            layout: &self.blit_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&self.world_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.blit_rect_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.blit_lights_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: self.blit_occlusion_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: self.blit_tiles_buffer.as_entire_binding(),
+                },
+            ],
+        });
+    }
+    /// Upload the occluder grid for this frame.
+    ///
+    /// See [`crate::lighting::Occluders`] for why a tile grid stands in for vanilla's
+    /// `LightOcclude` components: the engine has the same solid tile data vanilla scans
+    /// (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:331-394`), so the grid itself is
+    /// the occluder and a ray crossing a solid tile carries no light.
+    fn write_occluders(&mut self, occluders: &crate::lighting::Occluders) {
+        let header: [f32; 8] = [
+            occluders.origin.x.to_f32(),
+            occluders.origin.y.to_f32(),
+            occluders.tile_size.max(0.001),
+            0.0,
+            occluders.width as f32,
+            occluders.height as f32,
+            0.0,
+            0.0,
+        ];
+        self.queue.write_buffer(
+            &self.blit_occlusion_buffer,
+            0,
+            bytemuck::cast_slice(&header),
+        );
+        if occluders.is_empty() {
+            return;
+        }
+        // Grow the storage buffer when a level needs more tiles than the initial size.
+        let needed = occluders.tiles.len();
+        if needed > self.blit_tiles_capacity {
+            let capacity = needed.next_power_of_two();
+            self.blit_tiles_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("blit-tiles"),
+                size: (capacity * 4) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.blit_tiles_capacity = capacity;
+            self.rebuild_blit_bind_group();
+        }
+        let words: Vec<u32> = occluders.tiles.iter().map(|v| u32::from(*v != 0)).collect();
+        self.queue
+            .write_buffer(&self.blit_tiles_buffer, 0, bytemuck::cast_slice(&words));
+    }
     /// Upload the lighting uniform for this frame.
     ///
     /// The camera corner is the world position of the 320x180 target's top-left texel, so
@@ -946,6 +1077,8 @@ impl GpuRenderer {
             self.queue
                 .write_buffer(&self.blit_rect_buffer, 0, bytemuck::cast_slice(&rect));
             self.write_lighting(lighting, camera);
+            // The occluder grid travels with the lights: both describe the same frame.
+            self.write_occluders(&lighting.occluders);
             pass.set_pipeline(&self.blit_pipeline);
             pass.set_bind_group(0, &self.blit_bind_group, &[]);
             pass.draw(0..3, 0..1);
@@ -1143,47 +1276,129 @@ struct Lights {
 };
 @group(0) @binding(3) var<uniform> u_lights: Lights;
 
+// ---- Occlusion -------------------------------------------------------------
+//
+// Vanilla walks its `LightOcclude` components and the level's solid tile grid and
+// rasterises the exposed edges into the light buffer's alpha with a Min blend
+// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:269-427, OccludeBlendState at
+// :36-44). This engine has no `LightOcclude` component, but it has the same solid tile
+// data vanilla scans, so the tile grid itself is the occluder: a ray that crosses a solid
+// tile before reaching the fragment contributes no light. Equivalence, not a port of the
+// strip rasteriser.
+struct Occlusion {
+    // xy = grid origin (world px), z = tile size, w = unused.
+    origin: vec4<f32>,
+    // xy = grid size in tiles.
+    size: vec4<f32>,
+};
+@group(0) @binding(4) var<uniform> u_occlusion: Occlusion;
+
+// 1 = solid, 0 = empty, row-major. A plain `u32` array rather than a texture so the
+// sampling stays exact at any grid size.
+@group(0) @binding(5) var<storage, read> u_tiles: array<u32>;
+
+fn tile_solid(p: vec2<f32>) -> bool {
+    let size = u_occlusion.size.xy;
+    if (size.x <= 0.0 || size.y <= 0.0) {
+        return false;
+    }
+    let tile = max(u_occlusion.origin.z, 0.001);
+    let local = (p - u_occlusion.origin.xy) / tile;
+    if (local.x < 0.0 || local.y < 0.0 || local.x >= size.x || local.y >= size.y) {
+        return false;
+    }
+    let index = u32(local.y) * u32(size.x) + u32(local.x);
+    return u_tiles[index] != 0u;
+}
+
+// Whether `to` is visible from `from` through the tile grid.
+const RAY_STEPS: u32 = 24u;
+// `from` and `target` are WGSL reserved words, hence `eye` and `dest`.
+fn visible(eye: vec2<f32>, dest: vec2<f32>) -> bool {
+    if (u_occlusion.size.x <= 0.0) {
+        return true; // no occluder data: behave like the unoccluded build
+    }
+    let delta = dest - eye;
+    let tile = max(u_occlusion.origin.z, 0.001);
+    // Two samples per tile of travel, capped: fine enough that an 8px wall cannot fit
+    // between two consecutive samples.
+    let steps = clamp(u32(length(delta) / tile * 2.0), 4u, RAY_STEPS);
+    for (var s: u32 = 1u; s < steps; s = s + 1u) {
+        if (tile_solid(eye + delta * (f32(s) / f32(steps)))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The light contribution at one world point, before blurring.
+fn light_at(world: vec2<f32>) -> vec3<f32> {
+    var lit = vec3<f32>(0.0, 0.0, 0.0);
+    for (var i: u32 = 0u; i < 64u; i = i + 1u) {
+        let g = u_lights.geometry[i];
+        let end_r = g.w;
+        if (end_r < 2.0) {
+            continue; // vanilla skips these (LightingRenderer.cs:202)
+        }
+        let d = distance(world, g.xy);
+        if (d >= end_r) {
+            continue;
+        }
+        if (!visible(g.xy, world)) {
+            continue; // a wall between the light and this pixel
+        }
+        let start_r = g.z;
+        let span = end_r - start_r;
+        var t = 1.0;
+        if (span > 0.0 && d > start_r) {
+            t = 1.0 - (d - start_r) / span;
+        }
+        lit = max(lit, u_lights.colour[i].xyz * t);
+    }
+    return lit;
+}
+
+// Gaussian blur of the light buffer
+// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:216 `GaussianBlur.Blur(...)`).
+//
+// Vanilla blurs a 320x180 four-channel target with two separable passes. This samples the
+// light function on a 5x5 cross in world space instead: no intermediate target, but only
+// 9 taps and a fixed 2px radius, so the outer edge is softened a little less than vanilla's
+// blur would. Declared deviation, not claimed equivalent.
+const BLUR_RADIUS: f32 = 2.0;
+fn blur_light(center: vec3<f32>, world: vec2<f32>) -> vec3<f32> {
+    // 1-4-6-4-1 binomial weights along each axis, normalised (sum 16 per axis).
+    var acc = center * (6.0 * 6.0);
+    let offsets = array<vec2<f32>, 4>(
+        vec2<f32>(BLUR_RADIUS, 0.0),
+        vec2<f32>(-BLUR_RADIUS, 0.0),
+        vec2<f32>(0.0, BLUR_RADIUS),
+        vec2<f32>(0.0, -BLUR_RADIUS),
+    );
+    let weights = array<f32, 4>(4.0, 4.0, 4.0, 4.0);
+    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+        acc += light_at(world + offsets[k]) * (weights[k] * 6.0);
+    }
+    return acc / 256.0;
+}
+
 @fragment
 fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
     var color = textureSample(t_world, s_world, in.uv);
+    let world = u_lights.camera.xy + vec2<f32>(in.uv.x, in.uv.y) * vec2<f32>(320.0, 180.0);
     if (u_lights.darkness.w > 0.0) {
-        // World pixel this fragment covers: the texel of the 320x180 target plus the
-        // camera's top-left corner (light centres are authored in world space).
-        let world = u_lights.camera.xy + vec2<f32>(in.uv.x, in.uv.y) * vec2<f32>(320.0, 180.0);
-        var lit = vec3<f32>(0.0, 0.0, 0.0);
-        for (var i: u32 = 0u; i < 64u; i = i + 1u) {
-            let g = u_lights.geometry[i];
-            let end_r = g.w;
-            if (end_r < 2.0) {
-                continue; // vanilla skips these (LightingRenderer.cs:202)
-            }
-            let d = distance(world, g.xy);
-            if (d >= end_r) {
-                continue;
-            }
-            let start_r = g.z;
-            let span = end_r - start_r;
-            var t = 1.0;
-            if (span > 0.0 && d > start_r) {
-                t = 1.0 - (d - start_r) / span;
-            }
-            // Per-channel max, never a sum (GradientBlendState BlendFunction.Max).
-            lit = max(lit, u_lights.colour[i].xyz * t);
-        }
+        let lit = blur_light(light_at(world), world);
         // Unlit pixels lose the full alpha, fully lit ones lose nothing.
         color = vec4<f32>(max(color.rgb - u_lights.darkness.w * (1.0 - lit), vec3<f32>(0.0)), color.a);
     }
     // BloomPoint: an additive glow, which is how a lamp is visible in vanilla
-    // (Lamp.cs:18 adds a BloomPoint, not a VertexLight). BloomRenderer draws a white
-    // gradient at Radius scaled by Alpha and composites it additively
-    // (references/Celeste.exe.cs.d/Celeste/BloomRenderer.cs:71-77,105-110).
+    // (Lamp.cs:18 adds a BloomPoint, not a VertexLight).
     for (var j: u32 = 0u; j < 64u; j = j + 1u) {
         let b = u_lights.bloom[j];
         if (b.z <= 0.0 || b.w <= 0.0) {
             continue;
         }
-        let world2 = u_lights.camera.xy + vec2<f32>(in.uv.x, in.uv.y) * vec2<f32>(320.0, 180.0);
-        let d2 = distance(world2, b.xy);
+        let d2 = distance(world, b.xy);
         if (d2 >= b.z) {
             continue;
         }

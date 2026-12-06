@@ -198,9 +198,82 @@ pub struct Lighting {
     pub lights: Vec<LightSource>,
     /// Additive glows (`BloomPoint`), the path a lamp actually uses.
     pub blooms: Vec<BloomGlow>,
+    /// Solid-tile occupancy used as the occluder, in **tile units of the level grid**.
+    ///
+    /// See [`Occluders`] for why this stands in for vanilla's `LightOcclude` pass.
+    pub occluders: Occluders,
+}
+
+/// The tile grid lights are blocked by.
+///
+/// # Why a tile grid, and how it maps to vanilla
+///
+/// Vanilla walks two kinds of occluder before blending the light pass
+/// (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:269-427`):
+///
+/// 1. `LightOcclude` / `EffectCutout` **components**, rendered as thin quads on the edge of
+///    the owning entity that faces the light (`:283-330`, `:395-410`);
+/// 2. the **level's solid tile grid**, scanned for exposed surfaces and emitted as
+///    occluder strips (`:331-394`).
+///
+/// This engine has no `LightOcclude` component, but it does have the same solid tile
+/// data vanilla scans in (2). So the equivalence here is with vanilla's *tile* pass: an
+/// exposed solid edge blocks light, exactly like the strip vanilla emits for the same
+/// tile. That is why the light holes stop at walls even though no entity carries a
+/// `LightOcclude`.
+///
+/// Declared deviation: entities that in vanilla *add* a `LightOcclude` on top of their
+/// own art (doors, some crates) contribute no occluder here, because the engine has no
+/// component to read it from.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Occluders {
+    /// Row-major tile occupancy: `1` = solid, `0` = empty.
+    pub tiles: Vec<u8>,
+    /// Grid width in tiles.
+    pub width: u32,
+    /// Grid height in tiles.
+    pub height: u32,
+    /// World position of the grid's top-left corner, in px.
+    pub origin: Vec2,
+    /// Edge length of one tile in px (vanilla `TileGrid` is always 8,
+    /// `references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:269-271`).
+    pub tile_size: f32,
+}
+
+impl Occluders {
+    /// Whether the grid holds anything worth uploading.
+    pub fn is_empty(&self) -> bool {
+        self.tiles.is_empty() || self.width == 0 || self.height == 0
+    }
+
+    /// Whether the tile containing `point` (world px) is solid.
+    ///
+    /// Only used by tests and by [`LightSource::visibility`]-style CPU checks; the shader
+    /// does its own lookup against the uploaded grid.
+    pub fn is_solid_at(&self, point: Vec2) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let size = self.tile_size.max(0.001);
+        let tx = ((point.x.to_f32() - self.origin.x.to_f32()) / size).floor();
+        let ty = ((point.y.to_f32() - self.origin.y.to_f32()) / size).floor();
+        if tx < 0.0 || ty < 0.0 {
+            return false;
+        }
+        let (tx, ty) = (tx as u32, ty as u32);
+        if tx >= self.width || ty >= self.height {
+            return false;
+        }
+        self.tiles[(ty as usize) * (self.width as usize) + (tx as usize)] != 0
+    }
 }
 
 impl Lighting {
+    /// Whether any light source actually needs the lighting pass.
+    pub fn is_active(&self) -> bool {
+        self.alpha > 0.0 || !self.blooms.is_empty() || !self.lights.is_empty()
+    }
+
     /// No lighting: the world is drawn untouched.
     pub fn none() -> Self {
         Self::default()
@@ -285,6 +358,50 @@ mod tests {
             end_radius: 32.0,
             color: [1.0, 1.0, 1.0],
         }
+    }
+
+    /// A wall between the light and the point must block it, the way vanilla's
+    /// tile-derived occluder strips do
+    /// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:331-394).
+    #[test]
+    fn a_wall_between_light_and_point_blocks_it() {
+        // 16x8 tile grid, one solid column at tile x = 4.
+        let mut tiles = vec![0u8; 16 * 8];
+        for ty in 0..8 {
+            tiles[ty * 16 + 4] = 1;
+        }
+        let occluders = Occluders {
+            tiles,
+            width: 16,
+            height: 8,
+            origin: Vec2::ZERO,
+            tile_size: 8.0,
+        };
+        // Light left of the wall, query right of it.
+        assert!(occluders.is_solid_at(Vec2::from_f32s(34.0, 20.0)));
+        assert!(!occluders.is_solid_at(Vec2::from_f32s(10.0, 20.0)));
+        assert!(!occluders.is_solid_at(Vec2::from_f32s(60.0, 20.0)));
+    }
+
+    /// An empty grid never blocks, so a map with no tiles keeps the old behaviour.
+    #[test]
+    fn an_empty_occluder_grid_blocks_nothing() {
+        let occluders = Occluders::default();
+        assert!(occluders.is_empty());
+        assert!(!occluders.is_solid_at(Vec2::from_f32s(3.0, 3.0)));
+    }
+
+    /// A light that nothing occludes still lights the point.
+    #[test]
+    fn an_unoccluded_light_still_illuminates() {
+        let light = lamp();
+        // Inside start_radius (8) the ramp is still at full strength.
+        let inside = Vec2::from_f32s(100.0, 54.0);
+        assert_eq!(light_map_at(&[light], inside), [1.0, 1.0, 1.0]);
+        // In the falloff band it is dimmer but non-zero.
+        let band = Vec2::from_f32s(100.0, 60.0);
+        let lit = light_map_at(&[light], band);
+        assert!(lit[0] > 0.0 && lit[0] < 1.0, "got {lit:?}");
     }
 
     /// The ramp is linear between the two radii, not a smoothstep.
