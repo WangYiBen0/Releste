@@ -93,6 +93,10 @@ const FAST_MAX_FALL: Fx = Fx::from_int(4);
 /// Easing rate of the fall-speed cap: 300 px/s^2 (1/12 px/tick^2). Reference
 /// `FastMaxAccel = 300f` (references/Celeste.exe.cs.d/Celeste/Player.cs:133 `FastMaxAccel = 300f`).
 const FAST_MAX_ACCEL: Fx = Fx::from_ratio(1, 12);
+/// Midpoint of the fast-fall ramp: 200 px/s (10/3 px/tick). Vanilla computes it as
+/// `num4 + (num5 - num4) * 0.5f` and only stretches the sprite once the fall speed
+/// passes it (references/Celeste.exe.cs.d/Celeste/Player.cs:3738).
+const FAST_MID: Fx = Fx::from_ratio(10, 3);
 /// Apex half-gravity threshold 40 px/s (2/3 px/tick). Reference
 /// `HalfGravThreshold = 40f` (references/Celeste.exe.cs.d/Celeste/Player.cs:129 `HalfGravThreshold = 40f`).
 const HALF_GRAV_THRESHOLD: Fx = Fx::from_ratio(2, 3);
@@ -2303,6 +2307,21 @@ impl Player {
         // `maxFall = Approach(maxFall, 240, 300*dt)`.
         if input.down && self.vel.y >= MAX_FALL {
             approach(&mut self.max_fall, FAST_MAX_FALL, FAST_MAX_ACCEL);
+            // Fast-fall stretch: past the midpoint between the two caps vanilla linearly
+            // widens and flattens the sprite, so "falling fast" is visible.
+            // `float num6 = num4 + (num5 - num4) * 0.5f; if (Speed.Y >= num6) { amount =
+            // Math.Min(1f, (Speed.Y - num6) / (num5 - num6)); Sprite.Scale.X =
+            // Lerp(1f, 0.5f, amount); Scale.Y = Lerp(1f, 1.5f, amount); }`
+            // (references/Celeste.exe.cs.d/Celeste/Player.cs:3737-3743).
+            //
+            // Written here, inside NormalUpdate, exactly like vanilla: `UpdateSprite` runs
+            // afterwards and springs the scale back toward 1 (references/Celeste.exe.cs.d/Celeste/Player.cs:1859),
+            // so this tick's stretch is what the renderer sees.
+            if self.vel.y >= FAST_MID {
+                let t = ((self.vel.y - FAST_MID) / (FAST_MAX_FALL - FAST_MID)).min(Fx::one());
+                self.sprite_scale[0] = lerp(Fx::one(), Fx::from_ratio(1, 2), t);
+                self.sprite_scale[1] = lerp(Fx::one(), Fx::from_ratio(3, 2), t);
+            }
         } else {
             approach(&mut self.max_fall, MAX_FALL, FAST_MAX_ACCEL);
         }
@@ -2794,6 +2813,14 @@ fn clamp_step(d: Fx) -> Fx {
     } else {
         d.max(-STEP)
     }
+}
+
+/// Linear interpolation: `a + (b - a) * t`.
+///
+/// Vanilla uses `MathHelper.Lerp` for the fast-fall stretch with a clamped amount
+/// (references/Celeste.exe.cs.d/Celeste/Player.cs:3740-3742).
+fn lerp(a: Fx, b: Fx, t: Fx) -> Fx {
+    a + (b - a) * t
 }
 
 /// Push `v` toward `target` at at most `rate` per tick, never overshooting.
@@ -4638,6 +4665,70 @@ mod tests {
             settled_back,
             "releasing down must settle the fall back at 160 px/s, last = {:?}",
             p.vel.y
+        );
+    }
+
+    /// Fast-fall stretch: once the fall speed passes the 200 px/s midpoint vanilla widens
+    /// the sprite to 0.5x and flattens it to 1.5x, linearly in how far past the midpoint.
+    /// `float num6 = num4 + (num5 - num4) * 0.5f; amount = Math.Min(1f, (Speed.Y - num6) /
+    /// (num5 - num6)); Sprite.Scale.X = Lerp(1f, 0.5f, amount); Scale.Y = Lerp(1f, 1.5f,
+    /// amount);` (references/Celeste.exe.cs.d/Celeste/Player.cs:3737-3743).
+    #[test]
+    fn fast_fall_stretches_past_the_midpoint() {
+        let room = shaft_room();
+        let down = Input {
+            down: true,
+            ..Input::default()
+        };
+        let mut p = Player::new(Vec2::from_f32s(32.0, 8.0));
+
+        // Below the midpoint the sprite must stay unstretched.
+        assert_eq!(
+            p.sprite_scale(),
+            [1.0, 1.0],
+            "no stretch before the fast-fall midpoint"
+        );
+
+        // A full vanilla tick is NormalUpdate (which writes the stretch) followed by
+        // `UpdateSprite` (which springs the scale back toward 1):
+        // references/Celeste.exe.cs.d/Celeste/Player.cs:1859.
+        let table = anim_table();
+        let mut stretched = false;
+        for _ in 0..60 {
+            p.step(&down, std::slice::from_ref(&room));
+            let scale = p.sprite_scale();
+            p.update_visuals(&table, &down, std::slice::from_ref(&room));
+            if p.vel.y == FAST_MAX_FALL {
+                // At the cap `amount` is 1, so this tick's stretch is exactly (0.5, 1.5).
+                assert!(
+                    (scale[0] - 0.5).abs() < 0.01 && (scale[1] - 1.5).abs() < 0.01,
+                    "at the fast-fall cap the sprite must be 0.5 x 1.5, got {scale:?}"
+                );
+                stretched = true;
+                break;
+            }
+        }
+        assert!(
+            stretched,
+            "holding down must reach the 4 px/tick cap, last = {:?}",
+            p.vel.y
+        );
+
+        // Releasing down eases the cap back; the spring-back must return the scale to 1.
+        let mut unstretched = false;
+        for _ in 0..80 {
+            p.step(&Input::default(), std::slice::from_ref(&room));
+            p.update_visuals(&table, &Input::default(), std::slice::from_ref(&room));
+            let s = p.sprite_scale();
+            if (s[0] - 1.0).abs() < 0.01 && (s[1] - 1.0).abs() < 0.01 {
+                unstretched = true;
+                break;
+            }
+        }
+        assert!(
+            unstretched,
+            "releasing down must return the sprite scale to 1, got {:?}",
+            p.sprite_scale()
         );
     }
 
