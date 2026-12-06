@@ -118,6 +118,7 @@ fn main() -> anyhow::Result<()> {
 
 /// Open a connection to the engine's command channel.
 fn connect(address: &str) -> anyhow::Result<Box<dyn ReadWrite>> {
+    #[cfg(unix)]
     if let Some(path) = address.strip_prefix("unix:") {
         let stream = std::os::unix::net::UnixStream::connect(path)?;
         return Ok(Box::new(stream));
@@ -133,6 +134,7 @@ trait ReadWrite: Read + Write + Send {
     fn duplicate(&self) -> std::io::Result<Box<dyn ReadWrite>>;
 }
 
+#[cfg(unix)]
 impl ReadWrite for std::os::unix::net::UnixStream {
     fn duplicate(&self) -> std::io::Result<Box<dyn ReadWrite>> {
         Ok(Box::new(self.try_clone()?))
