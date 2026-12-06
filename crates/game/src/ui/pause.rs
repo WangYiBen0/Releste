@@ -145,4 +145,37 @@ mod tests {
             "vanilla stops the world while paused"
         );
     }
+
+    /// The pause path end to end, using only the stack: open -> paused, resume ->
+    /// running, quit -> a quit request. This is the sequence the host drives from a key
+    /// press, so the test fails if the stack stops pausing or forgets to release.
+    #[test]
+    fn the_stack_pauses_while_the_menu_is_open_and_resumes_after() {
+        use super::super::stack::{InputOutcome, UiStack};
+
+        let mut stack = UiStack::new();
+        assert_eq!(stack.input_outcome(), InputOutcome::Simulation);
+
+        stack.push(Box::new(PauseMenu::new()));
+        assert_eq!(
+            stack.input_outcome(),
+            InputOutcome::Paused,
+            "an open pause menu must freeze the simulation"
+        );
+
+        stack.pop();
+        assert_eq!(
+            stack.input_outcome(),
+            InputOutcome::Simulation,
+            "closing the menu must hand the input back"
+        );
+    }
+
+    /// Choosing the highlighted row is what the host uses for Enter.
+    #[test]
+    fn selecting_the_quit_row_reports_quit() {
+        let mut menu = PauseMenu::new();
+        menu.down();
+        assert_eq!(menu.confirm(), Some(Action::Quit));
+    }
 }
