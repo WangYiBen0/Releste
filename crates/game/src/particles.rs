@@ -27,6 +27,24 @@ use tracing::warn;
 use crate::session::Session;
 use crate::sprites;
 
+/// Top-left corner and size of one particle quad.
+///
+/// `cropped` is the **clip rect** size (not the frame size) and `origin` the centre of that
+/// rect in its own space, so a trimmed puff scales by its real pixels instead of being
+/// stretched to the frame. Matches `Particle.Render`'s
+/// `SpriteBatch.Draw(..., Source.ClipRect, ..., Source.Center, Size, ...)`
+/// (references/Celeste.exe.cs.d/Monocle/Particle.cs:150-155).
+fn particle_quad(
+    position: (f32, f32),
+    cropped: (f32, f32),
+    origin: (f32, f32),
+    scale: f32,
+) -> ((f32, f32), (f32, f32)) {
+    (
+        (position.0 - origin.0 * scale, position.1 - origin.1 * scale),
+        (cropped.0 * scale, cropped.1 * scale),
+    )
+}
 /// Ring capacity (vanilla `Level.Particles = new ParticleSystem(-8000, 400)`).
 const MAX_PARTICLES: usize = 400;
 
@@ -317,9 +335,14 @@ impl ParticleSystem {
                 continue;
             };
             let uv = GpuRenderer::uv_for_sprite(sprite, Vec2::from_f32s(tw as f32, th as f32));
-            let (fw, fh) = sprite.frame_size();
-            // Centre of the untrimmed frame, expressed in the cropped rect (vanilla
-            // `MTexture.Draw` passes `origin - DrawOffset`).
+            // The **cropped** rect, not the frame: vanilla `Particle.Render` passes
+            // `Source.ClipRect` with `Source.Center` as the origin and `Size` as the scale
+            // (`references/Celeste.exe.cs.d/Monocle/Particle.cs:150-155`), so a trimmed puff like
+            // `smoke0` (7x6 inside an 8x8 frame) is scaled to 7*size by 6*size. Using the frame
+            // size stretched every trimmed particle into a square.
+            let (fw, fh) = (f32::from(sprite.w), f32::from(sprite.h));
+            // `MTexture.Center` is the centre of the clipped rect in frame space, i.e.
+            // `center + DrawOffset`; subtracting the frame centre instead reproduces it.
             let origin = sprites::origin_in_trim(sprite, (fw * 0.5, fh * 0.5));
             resolved[slot] = Some((atlas_id, (fw, fh), uv, origin));
         }
@@ -340,12 +363,13 @@ impl ParticleSystem {
             } else {
                 (px.trunc(), py.trunc())
             };
-            let size = particle.size.to_f32();
+            let (top_left, quad) =
+                particle_quad((px, py), (fw, fh), origin, particle.size.to_f32());
             out.push(
                 SpriteDraw::new(
                     atlas_id,
-                    Vec2::from_f32s(px - origin.0 * size, py - origin.1 * size),
-                    Vec2::from_f32s(fw * size, fh * size),
+                    Vec2::from_f32s(top_left.0, top_left.1),
+                    Vec2::from_f32s(quad.0, quad.1),
                     uv,
                 )
                 .with_layer(layer),
@@ -430,6 +454,35 @@ mod tests {
             "the edge is outside in vanilla"
         );
         assert_eq!(system.alive(), 1);
+    }
+
+    /// A trimmed puff scales by its **clip rect**, not by its frame.
+    ///
+    /// `smoke0` is 7x6 inside an 8x8 frame. Scaling by the frame size (as the engine used
+    /// to) stretched it to a square 8x8*size, which is what made dust blocks poke past the
+    /// pixel grid: a 7px-wide sprite drawn 8px wide bleeds into the neighbouring column.
+    #[test]
+    fn a_trimmed_puff_scales_by_its_clip_rect() {
+        // smoke0 geometry from the converted atlas.
+        let (position, size) = particle_quad((100.0, 50.0), (7.0, 6.0), (3.5, 3.0), 0.7);
+        assert!(
+            (size.0 - 4.9).abs() < 1e-4,
+            "width is 7 * 0.7, got {}",
+            size.0
+        );
+        assert!(
+            (size.1 - 4.2).abs() < 1e-4,
+            "height is 6 * 0.7, got {}",
+            size.1
+        );
+        // Centred on the particle position.
+        assert!((position.0 - (100.0 - 3.5 * 0.7)).abs() < 1e-4);
+        assert!((position.1 - (50.0 - 3.0 * 0.7)).abs() < 1e-4);
+        // The frame size must NOT be used: 8 * 0.7 = 5.6 would be visibly wider.
+        assert!(
+            size.0 < 5.6,
+            "a 7px clip rect cannot be as wide as an 8px frame"
+        );
     }
 
     /// CubeOut(0) = 0, CubeOut(1) = 1, and it is monotonic in between.

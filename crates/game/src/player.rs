@@ -2252,6 +2252,9 @@ impl Player {
             if self.on_ground && input.axis_y() != Fx::one() {
                 if self.can_unduck(rooms) {
                     self.ducking = false;
+                    // `Ducking = false; Sprite.Scale = new Vector2(0.8f, 1.2f);`
+                    // (references/Celeste.exe.cs.d/Celeste/Player.cs:3624-3626): the opposite squash.
+                    self.sprite_scale = [Fx::from_ratio(4, 5), Fx::from_ratio(6, 5)];
                 } else if self.vel.x == Fx::zero() {
                     for i in (1..=4i32).rev() {
                         let px = Fx::from_int(i);
@@ -2267,7 +2270,12 @@ impl Player {
                 }
             }
         } else if self.on_ground && input.axis_y() == Fx::one() && self.vel.y >= Fx::zero() {
-            self.ducking = true; // references/Celeste.exe.cs.d/Celeste/Player.cs:3753-3757
+            self.ducking = true;
+            // `Ducking = true; Sprite.Scale = new Vector2(1.4f, 0.6f);`
+            // (references/Celeste.exe.cs.d/Celeste/Player.cs:3628-3629): the squash is what makes
+            // crouching read as a pose change rather than a jump into a shorter hitbox.
+            // `UpdateSprite` springs it back to 1 at 1.75/s, so it is transient.
+            self.sprite_scale = [Fx::from_ratio(7, 5), Fx::from_ratio(3, 5)];
         }
 
         // Horizontal: vanilla's two branches (references/Celeste.exe.cs.d/Celeste/Player.cs:3714-3724) -- same-direction overspeed
@@ -3349,6 +3357,38 @@ mod tests {
         assert_eq!(
             p.wall_speed_retention_ticks, 0,
             "ClimbEnd clears retention before NormalBegin"
+        );
+    }
+
+    /// Ducking and standing squash the sprite, so the pose change has motion.
+    ///
+    /// `references/Celeste.exe.cs.d/Celeste/Player.cs:3628-3629` sets `Sprite.Scale = (1.4, 0.6)` when the
+    /// crouch starts and `:3624-3626` sets `(0.8, 1.2)` when it ends; `UpdateSprite` springs both
+    /// back to 1. Without this the hitbox shrank instantly and the body looked frozen.
+    #[test]
+    fn ducking_and_standing_squash_the_sprite() {
+        let room = floor_room();
+        let mut p = settled(&room, 20.0);
+        let down = Input {
+            down: true,
+            ..Input::default()
+        };
+        p.step(&down, std::slice::from_ref(&room));
+        assert!(p.ducking, "holding down on the ground ducks");
+        assert!(
+            p.sprite_scale[0] > Fx::one() && p.sprite_scale[1] < Fx::one(),
+            "a crouch squashes wide and short, got {:?}",
+            p.sprite_scale
+        );
+
+        // Stand back up: the opposite squash, and the scale springs back toward 1.
+        let idle = Input::default();
+        p.step(&idle, std::slice::from_ref(&room));
+        assert!(!p.ducking, "releasing down stands up");
+        assert!(
+            p.sprite_scale[0] < Fx::one() && p.sprite_scale[1] > Fx::one(),
+            "standing up stretches tall and thin, got {:?}",
+            p.sprite_scale
         );
     }
 

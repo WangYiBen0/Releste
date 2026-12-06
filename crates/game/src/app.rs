@@ -274,6 +274,13 @@ impl GameApp {
         if code == KeyCode::Backquote {
             if down {
                 self.console.toggle();
+                // Say so in the log: otherwise opening the console is invisible there and
+                // "where did the console go?" has no answer short of adding a print.
+                if self.console.is_open() {
+                    info!("console opened (~ or --console); Tab completes, Ctrl+R searches");
+                } else {
+                    info!("console closed");
+                }
             }
             return;
         }
@@ -475,6 +482,7 @@ impl GameApp {
     /// The console parses; the host owns engine state. Keeping the split here is what
     /// lets the same parser run behind a socket with no window (see `--commands`).
     fn apply_console_action(&mut self, action: crate::console::Action) {
+        debug!(?action, "console action applied");
         if let Some(on) = action.overlay {
             if let Some(service) = self.service_mut() {
                 service.debug_open = on;
