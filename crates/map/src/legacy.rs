@@ -515,6 +515,51 @@ pub fn migrate_v2_to_v3(doc: v2::MapDocument) -> v3::MapDocument {
 /// v4 -> v5 appended `load_seed` to the **document**, so only [`v4::MapDocument`] needs a
 /// frozen copy; every other type is byte for byte identical to `crate::format` and is
 /// aliased.
+/// The on-disk structure when `MAP_VERSION == 5` (used only to decode old files).
+///
+/// v5 -> v6 appended `darkness_alpha` to `MapStyle`, so that struct needs its own frozen
+/// copy here. Everything else is byte for byte identical to `crate::format` and is
+/// aliased; the v4 module reuses this `MapStyle` too, because v4 had the same shape.
+pub mod v5 {
+    use super::*;
+
+    pub use releste_world::EntityData;
+    pub type RectDef = crate::format::RectDef;
+    pub type Tileset = crate::format::Tileset;
+    pub type Decal = crate::format::Decal;
+    pub type SyncRule = crate::format::SyncRule;
+    pub type SyncMode = crate::format::SyncMode;
+    pub type Backdrop = crate::format::Backdrop;
+    pub type Room = crate::format::Room;
+    pub type TriggerData = crate::format::TriggerData;
+
+    /// The v5 map style: v6 minus `darkness_alpha`.
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct MapStyle {
+        pub background_color: [u8; 3],
+        pub backgrounds: Vec<Backdrop>,
+        pub foregrounds: Vec<Backdrop>,
+    }
+
+    /// The v5 map document (still carrying `load_seed`, which arrived in v5).
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct MapDocument {
+        pub area: String,
+        pub rooms: Vec<Room>,
+        pub sync_rules: Vec<SyncRule>,
+        pub style: MapStyle,
+        pub load_seed: i32,
+    }
+
+    /// On-disk format with the version header.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct MapDisk {
+        pub magic: [u8; 8],
+        pub version: u32,
+        pub document: MapDocument,
+    }
+}
+
 pub mod v4 {
     use super::*;
 
@@ -525,7 +570,8 @@ pub mod v4 {
     pub type SyncRule = crate::format::SyncRule;
     pub type SyncMode = crate::format::SyncMode;
     pub type Backdrop = crate::format::Backdrop;
-    pub type MapStyle = crate::format::MapStyle;
+    /// v4's style is byte-identical to v5's (neither has `darkness_alpha`).
+    pub use super::v5::MapStyle;
     pub type Room = crate::format::Room;
     pub type TriggerData = crate::format::TriggerData;
 
@@ -589,7 +635,9 @@ pub fn migrate_v3_to_v4(doc: v3::MapDocument) -> v4::MapDocument {
         area: doc.area,
         rooms: doc.rooms.into_iter().map(room).collect(),
         sync_rules: doc.sync_rules,
-        style: crate::format::MapStyle {
+        // v4's style has no `darkness_alpha` (that arrived in v6); the frozen v5 type is
+        // reused because the two shapes are byte-identical.
+        style: v5::MapStyle {
             background_color: doc.style.background_color,
             backgrounds: doc.style.backgrounds.into_iter().map(backdrop).collect(),
             foregrounds: doc.style.foregrounds.into_iter().map(backdrop).collect(),
@@ -603,13 +651,34 @@ pub fn migrate_v3_to_v4(doc: v3::MapDocument) -> v4::MapDocument {
 /// the autotiler's RNG (`references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:267`). A v4 file
 /// predates the field, so it gets vanilla's "unseeded" value: 0 keeps every old map
 /// byte-identical in appearance instead of silently re-rolling its tile variants.
-pub fn migrate_v4_to_v5(doc: v4::MapDocument) -> crate::format::MapDocument {
-    crate::format::MapDocument {
+pub fn migrate_v4_to_v5(doc: v4::MapDocument) -> v5::MapDocument {
+    v5::MapDocument {
         area: doc.area,
         rooms: doc.rooms,
         sync_rules: doc.sync_rules,
         style: doc.style,
+        // Vanilla's unseeded value, so an old map keeps the look it had.
         load_seed: 0,
+    }
+}
+
+/// v5 -> v6: `MapStyle::darkness_alpha` appears.
+///
+/// A v5 file predates the area lighting value, so it takes vanilla's default
+/// `AreaData.DarknessAlpha = 0.05f` (`references/Celeste.exe.cs.d/Celeste/AreaData.cs:46`) rather
+/// than 0 (which would mean "no darkening at all, only the lights").
+pub fn migrate_v5_to_v6(doc: v5::MapDocument) -> crate::format::MapDocument {
+    crate::format::MapDocument {
+        area: doc.area,
+        rooms: doc.rooms,
+        sync_rules: doc.sync_rules,
+        style: crate::format::MapStyle {
+            background_color: doc.style.background_color,
+            darkness_alpha: crate::format::DEFAULT_DARKNESS_ALPHA,
+            backgrounds: doc.style.backgrounds,
+            foregrounds: doc.style.foregrounds,
+        },
+        load_seed: doc.load_seed,
     }
 }
 
@@ -660,8 +729,8 @@ pub fn migrate(version: u32, bytes: &[u8]) -> Result<crate::format::MapDocument,
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(
-                migrate_v1_to_v2(disk.document),
+            Ok(migrate_v5_to_v6(migrate_v4_to_v5(migrate_v3_to_v4(
+                migrate_v2_to_v3(migrate_v1_to_v2(disk.document)),
             ))))
         }
         2 => {
@@ -669,8 +738,8 @@ pub fn migrate(version: u32, bytes: &[u8]) -> Result<crate::format::MapDocument,
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v4_to_v5(migrate_v3_to_v4(migrate_v2_to_v3(
-                disk.document,
+            Ok(migrate_v5_to_v6(migrate_v4_to_v5(migrate_v3_to_v4(
+                migrate_v2_to_v3(disk.document),
             ))))
         }
         3 => {
@@ -678,14 +747,23 @@ pub fn migrate(version: u32, bytes: &[u8]) -> Result<crate::format::MapDocument,
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v4_to_v5(migrate_v3_to_v4(disk.document)))
+            Ok(migrate_v5_to_v6(migrate_v4_to_v5(migrate_v3_to_v4(
+                disk.document,
+            ))))
         }
         4 => {
             let disk: v4::MapDisk = bincode::deserialize(bytes).map_err(crate::MapError::Parse)?;
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v4_to_v5(disk.document))
+            Ok(migrate_v5_to_v6(migrate_v4_to_v5(disk.document)))
+        }
+        5 => {
+            let disk: v5::MapDisk = bincode::deserialize(bytes).map_err(crate::MapError::Parse)?;
+            if disk.magic != *crate::format::MAP_MAGIC {
+                return Err(crate::MapError::InvalidMagic);
+            }
+            Ok(migrate_v5_to_v6(disk.document))
         }
         v => Err(crate::MapError::UnsupportedVersion { found: v }),
     }
@@ -874,8 +952,33 @@ pub mod fixtures {
             area: doc.area.clone(),
             rooms: doc.rooms.clone(),
             sync_rules: doc.sync_rules.clone(),
-            style: doc.style.clone(),
+            style: v5::MapStyle {
+                background_color: doc.style.background_color,
+                backgrounds: doc.style.backgrounds.clone(),
+                foregrounds: doc.style.foregrounds.clone(),
+            },
         }
+    }
+
+    /// Drop `darkness_alpha` from the current document to get its v5 form, and write it
+    /// as on-disk bytes -- the golden fixture for the v6 migration.
+    pub fn to_v5_bytes(doc: &Current) -> Vec<u8> {
+        let disk = v5::MapDisk {
+            magic: *crate::format::MAP_MAGIC,
+            version: 5,
+            document: v5::MapDocument {
+                area: doc.area.clone(),
+                rooms: doc.rooms.clone(),
+                sync_rules: doc.sync_rules.clone(),
+                style: v5::MapStyle {
+                    background_color: doc.style.background_color,
+                    backgrounds: doc.style.backgrounds.clone(),
+                    foregrounds: doc.style.foregrounds.clone(),
+                },
+                load_seed: doc.load_seed,
+            },
+        };
+        bincode::serialize(&disk).expect("v5 fixture must serialize")
     }
 
     /// Write a v4 document to on-disk bytes (including the version header) -- the golden

@@ -713,7 +713,8 @@ impl GameApp {
             menu.as_ref(),
         );
         let camera = service.render_camera(self.alpha);
-        if let Err(e) = gpu.render(&self.batch, &camera) {
+        let lighting = service.render_lighting();
+        if let Err(e) = gpu.render(&self.batch, &camera, &lighting) {
             error!(error = %e, "render failed");
         }
         self.rendered += 1;
@@ -749,8 +750,9 @@ impl GameApp {
             menu.as_ref(),
         );
         let camera = service.render_camera(self.alpha);
+        let lighting = service.render_lighting();
         let (width, height, pixels) = gpu
-            .capture_pixels(&self.batch, &camera)
+            .capture_pixels(&self.batch, &camera, &lighting)
             .map_err(|e| anyhow::anyhow!("frame capture: {e}"))?;
 
         save_png(&path, &pixels, width, height)?;

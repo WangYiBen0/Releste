@@ -18,7 +18,7 @@ mod tilesets;
 pub use diff::{diff, Patch};
 pub use format::{
     Backdrop, Decal, FadeSegment, MapDocument, MapStyle, Props, RectDef, Room, SyncMode, SyncRule,
-    Tileset, TriggerData, MAP_MAGIC, MAP_VERSION,
+    Tileset, TriggerData, DEFAULT_DARKNESS_ALPHA, MAP_MAGIC, MAP_VERSION,
 };
 pub use loader::{load_map, load_map_bytes, save_map, to_bytes, MapError};
 pub use tilesets::{

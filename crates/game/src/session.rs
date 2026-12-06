@@ -1306,7 +1306,6 @@ impl Session {
             (acc.0.max(b.0 + b.2), acc.1.max(b.1 + b.3))
         });
         let level_size = ((max_x - min_x).max(1) as u32, (max_y - min_y).max(1) as u32);
-        let level_origin = (room_tiles(room).0 - min_x, room_tiles(room).1 - min_y);
         let level_bounds: Vec<(i32, i32, i32, i32)> = level_bounds
             .iter()
             .map(|b| (b.0 - min_x, b.1 - min_y, b.2, b.3))
@@ -1330,53 +1329,48 @@ impl Session {
             level_size,
             &room.bg.atlas,
         );
-        push_tiles(
-            &mut out,
-            room,
-            &room.tiles,
-            &self.tilesets,
-            TileDrawCtx {
-                layer: Layer::Tiles,
-                tint: WHITE,
-                session: self,
-                tex_size: &tex_size,
-                // `SolidTiles` builds its grid with `paddingIgnoreOutOfLevel: true`
-                // (references/Celeste.exe.cs.d/Celeste/SolidTiles.cs:49).
-                behaviour: releste_map::autotiler::Behaviour::SOLID_ROOM,
-                level_bounds: &level_bounds,
-                level_origin,
-                merged: &solid_grid,
-                // M6: `fgtiles` replaces the solids' cells
-                // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:288-292).
-                covered_by: Some(&room.fg_scenery),
-            },
-        );
-        // The background uses a **different** table (`BackgroundTiles.xml`) and vanilla
-        // does not tint it (`TileGrid.Color` defaults to `Color.White`, `Alpha = 1`,
-        // references/Celeste.exe.cs.d/Monocle/TileGrid.cs:10/references/Celeste.exe.cs.d/Monocle/TileGrid.cs:18; nothing in vanilla writes it) -- the previous blue-gray tint was a
-        // home-made color cast.
-        push_tiles(
-            &mut out,
-            room,
-            &room.bg,
-            &self.bg_tilesets,
-            TileDrawCtx {
-                layer: Layer::BgTiles,
-                tint: WHITE,
-                session: self,
-                tex_size: &tex_size,
-                // `BackgroundTiles` passes `paddingIgnoreOutOfLevel: false`
-                // (references/Celeste.exe.cs.d/Celeste/BackgroundTiles.cs:14), which is what makes
-                // the bg layer pick `Padded` at a room edge where the solids pick `Center`.
-                behaviour: releste_map::autotiler::Behaviour::BACKGROUND_ROOM,
-                level_bounds: &level_bounds,
-                level_origin,
-                merged: &bg_grid,
-                // M6: `bgtiles` replaces the background's cells
-                // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:283-287).
-                covered_by: Some(&room.bg_scenery),
-            },
-        );
+        // Vanilla keeps one tile grid for the whole level and clips it to the camera
+        // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:96-128,268-271,
+        // references/Celeste.exe.cs.d/Monocle/TileGrid.cs:140-171). Drawing only the current
+        // room cut the floor off at the room border; every room is drawn, each reading
+        // its own window out of the shared level-wide autotile grid.
+        for other in &self.doc.rooms {
+            let other_origin = (room_tiles(other).0 - min_x, room_tiles(other).1 - min_y);
+            push_tiles(
+                &mut out,
+                other,
+                &other.tiles,
+                &self.tilesets,
+                TileDrawCtx {
+                    layer: Layer::Tiles,
+                    tint: WHITE,
+                    session: self,
+                    tex_size: &tex_size,
+                    behaviour: releste_map::autotiler::Behaviour::SOLID_ROOM,
+                    level_bounds: &level_bounds,
+                    level_origin: other_origin,
+                    merged: &solid_grid,
+                    covered_by: Some(&other.fg_scenery),
+                },
+            );
+            push_tiles(
+                &mut out,
+                other,
+                &other.bg,
+                &self.bg_tilesets,
+                TileDrawCtx {
+                    layer: Layer::BgTiles,
+                    tint: WHITE,
+                    session: self,
+                    tex_size: &tex_size,
+                    behaviour: releste_map::autotiler::Behaviour::BACKGROUND_ROOM,
+                    level_bounds: &level_bounds,
+                    level_origin: other_origin,
+                    merged: &bg_grid,
+                    covered_by: Some(&other.bg_scenery),
+                },
+            );
+        }
         self.push_entities(&mut out, room, gpu);
         push_scenery(
             &mut out,
@@ -1609,6 +1603,94 @@ impl Session {
     /// The map style's clear color (`<Style color="#rrggbb">`, `references/Celeste.exe.cs.d/Celeste/MapData.cs:159`).
     pub fn clear_color(&self) -> [u8; 3] {
         self.doc.style.background_color
+    }
+
+    /// The area's lighting darkening (`AreaData.DarknessAlpha`).
+    ///
+    /// `references/Celeste.exe.cs.d/Celeste/AreaData.cs:46` `public float DarknessAlpha = 0.05f;`;
+    /// the per-area values feed `LightingRenderer.Alpha`
+    /// (`references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:59-60`).
+    pub fn darkness_alpha(&self) -> f32 {
+        self.doc.style.darkness_alpha
+    }
+
+    /// Every light source in `room`, in world space.
+    ///
+    /// Only entity kinds that own a `VertexLight` in vanilla contribute. That is a short
+    /// list in this engine today:
+    ///
+    /// - `bird` -> `BirdNPC`, which adds `new VertexLight(new Vector2(0f, -8f), Color.White, 1f, 8, 32)`
+    ///   (`references/Celeste.exe.cs.d/Celeste/BirdNPC.cs:79`); the entity is created for the
+    ///   map kind `bird` (`references/Celeste.exe.cs.d/Celeste/Level.cs:905-906`).
+    ///
+    /// **`lamp` is deliberately absent.** `Lamp` adds only a `BloomPoint(0, -66f, 1f, 16f)``
+    /// (`references/Celeste.exe.cs.d/Celeste/Lamp.cs:18`) and no `VertexLight`, so in vanilla it
+    /// glows through the bloom pass but does **not** cut a hole in the darkness. Treating it
+    /// as a light would be a visible behaviour change, so it is not done here.
+    ///
+    /// `FlutterBird` also carries no light (`references/Celeste.exe.cs.d/Celeste/FlutterBird.cs`),
+    /// so the flutterbirds in 0-Intro stay dark.
+    /// Every `BloomPoint` in `room`, in world space.
+    ///
+    /// `Lamp` is the only entity in the currently supported set that adds one:
+    /// `new BloomPoint(new Vector2(0f, -66f), 1f, 16f)`
+    /// (`references/Celeste.exe.cs.d/Celeste/Lamp.cs:18`), and only when the lamp is **not**
+    /// broken (`references/Celeste.exe.cs.d/Celeste/Lamp.cs:16-19`). A broken lamp therefore
+    /// contributes nothing, matching vanilla.
+    pub fn blooms_in_room(&self, room_index: usize) -> Vec<releste_render::lighting::BloomGlow> {
+        let Some(room) = self.doc.rooms.get(room_index) else {
+            return Vec::new();
+        };
+        let origin = room.origin();
+        let mut out = Vec::new();
+        for entity in &room.entities {
+            if entity.kind != "lamp" {
+                continue;
+            }
+            let broken = matches!(
+                entity.properties.get("broken"),
+                Some(FieldValue::Bool(true))
+            );
+            if broken {
+                continue;
+            }
+            out.push(releste_render::lighting::BloomGlow {
+                center: origin + Vec2::from_f32s(entity.x, entity.y - 66.0),
+                radius: 16.0,
+                alpha: 1.0,
+            });
+        }
+        out
+    }
+
+    pub fn lights_in_room(&self, room_index: usize) -> Vec<releste_render::LightSource> {
+        let Some(room) = self.doc.rooms.get(room_index) else {
+            return Vec::new();
+        };
+        let origin = room.origin();
+        let mut out = Vec::new();
+        for entity in &room.entities {
+            // One arm per vanilla `VertexLight` owner this engine has an entity kind for.
+            let light = match entity.kind.as_str() {
+                // `BirdNPC`: offset (0, -8), white, alpha 1, start 8, end 32.
+                // `references/Celeste.exe.cs.d/Celeste/BirdNPC.cs:79`.
+                "bird" => Some((0.0, -8.0, 8.0, 32.0, [1.0, 1.0, 1.0])),
+                _ => None,
+            };
+            let Some((dx, dy, start_radius, end_radius, color)) = light else {
+                continue;
+            };
+            out.push(
+                releste_render::LightSource {
+                    center: origin + Vec2::from_f32s(entity.x + dx, entity.y + dy),
+                    start_radius,
+                    end_radius,
+                    color,
+                }
+                .clamped(),
+            );
+        }
+        out
     }
 
     /// This frame's player draws: hair (a 4-node chain + bangs + black outline) behind

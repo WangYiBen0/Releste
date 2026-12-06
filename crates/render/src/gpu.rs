@@ -187,6 +187,8 @@ pub struct GpuRenderer {
     blit_sampler: wgpu::Sampler,
     /// The letterboxed game rect in NDC, rewritten each frame.
     blit_rect_buffer: wgpu::Buffer,
+    /// Lighting uniform: darkness alpha, camera corner, and up to [\`MAX_LIGHTS\`] sources.
+    blit_lights_buffer: wgpu::Buffer,
 }
 
 impl GpuRenderer {
@@ -489,12 +491,32 @@ impl GpuRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         // The game rect in NDC, rewritten every frame from `camera.game_area`.
         let blit_rect_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("blit-rect"),
             size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Lighting: alpha + camera corner + 64 lights, one uniform, rewritten per frame.
+        // Layout matches the WGSL struct: vec4 darkness, vec4 camera, 64x(vec4 geometry,
+        // vec4 colour). 64 lights is vanilla's MaxLights
+        // (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:58).
+        let blit_lights_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("blit-lights"),
+            size: (2 * 16 + 64 * 3 * 16) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -513,6 +535,10 @@ impl GpuRenderer {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: blit_rect_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: blit_lights_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -568,7 +594,20 @@ impl GpuRenderer {
             blit_bind_group,
             blit_sampler,
             blit_rect_buffer,
+            blit_lights_buffer,
         })
+    }
+
+    /// Upload the lighting uniform for this frame.
+    ///
+    /// The camera corner is the world position of the 320x180 target's top-left texel, so
+    /// the shader can turn a fragment's UV back into a world position and compare it
+    /// against light centres, which are authored in world space.
+    fn write_lighting(&mut self, lighting: &crate::lighting::Lighting, camera: &Camera) {
+        let corner = camera.position - camera.half_extent();
+        let uniform = lighting.uniform(corner);
+        self.queue
+            .write_buffer(&self.blit_lights_buffer, 0, bytemuck::bytes_of(&uniform));
     }
 
     /// Sets the clear color (used by each frame's `LoadOp::Clear`).
@@ -722,8 +761,13 @@ impl GpuRenderer {
     /// Uploads one frame of vertices and draws it.
     ///
     /// Call `batch.sort()` first.
-    pub fn render(&mut self, batch: &SpriteBatch, camera: &Camera) -> Result<(), RenderError> {
-        self.render_inner(batch, camera, None)
+    pub fn render(
+        &mut self,
+        batch: &SpriteBatch,
+        camera: &Camera,
+        lighting: &crate::lighting::Lighting,
+    ) -> Result<(), RenderError> {
+        self.render_inner(batch, camera, lighting, None)
     }
 
     /// Renders one frame and reads the pixels back to the CPU: compact RGBA8 (BGRA surface formats are swapped back to RGBA).
@@ -741,11 +785,12 @@ impl GpuRenderer {
         &mut self,
         batch: &SpriteBatch,
         camera: &Camera,
+        lighting: &crate::lighting::Lighting,
     ) -> Result<(u32, u32, Vec<u8>), RenderError> {
         let (width, height) = self.viewport;
         let bytes_per_row = (width * 4).div_ceil(256) * 256;
         let mut capture = FrameCapture::new(&self.device, width, height, bytes_per_row);
-        self.render_inner(batch, camera, Some(&mut capture))?;
+        self.render_inner(batch, camera, lighting, Some(&mut capture))?;
         let padded = capture.read(&self.device);
         let rows = (padded.len() / bytes_per_row as usize) as u32;
         if rows != height {
@@ -764,6 +809,7 @@ impl GpuRenderer {
         &mut self,
         batch: &SpriteBatch,
         camera: &Camera,
+        lighting: &crate::lighting::Lighting,
         capture: Option<&mut FrameCapture>,
     ) -> Result<(), RenderError> {
         // Two passes. The world is drawn into the fixed 320x180 target so the pixel grid
@@ -899,6 +945,7 @@ impl GpuRenderer {
             ];
             self.queue
                 .write_buffer(&self.blit_rect_buffer, 0, bytemuck::cast_slice(&rect));
+            self.write_lighting(lighting, camera);
             pass.set_pipeline(&self.blit_pipeline);
             pass.set_bind_group(0, &self.blit_bind_group, &[]);
             pass.draw(0..3, 0..1);
@@ -1068,9 +1115,82 @@ fn vs_blit(@builtin(vertex_index) index: u32) -> BlitOut {
     return out;
 }
 
+// Lighting: the darkness layer and the light sources, evaluated per pixel.
+//
+// This replaces vanilla's rasterised 320x180 light buffer
+// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:179-217) with the same maths
+// done in the composite. `result = gameplay - alpha * (1 - lightMap)`, where lightMap
+// is the per-channel **max** over the lights (GradientBlendState's BlendFunction.Max,
+// references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:26-34) and the `1 -` is the
+// InvertDither + ReverseSubtract pair
+// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:574-577).
+//
+// A light contributes `color * clamp(1 - (d - start) / (end - start), 0, 1)`: the linear
+// ramp vanilla interpolates between its start and end rings
+// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:475-494).
+struct Lights {
+    // w = alpha (AreaData.DarknessAlpha); xyz unused, kept for alignment.
+    darkness: vec4<f32>,
+    // xy = world position of the screen's top-left corner (the camera's top-left), so a
+    // light centre in world space can be compared against the fragment's screen position.
+    camera: vec4<f32>,
+    // (x, y, start_radius, end_radius) per light, world space.
+    geometry: array<vec4<f32>, 64>,
+    // xyz = linear colour already scaled by the light's own alpha.
+    colour: array<vec4<f32>, 64>,
+    // (x, y, radius, alpha) per BloomPoint: the additive glow a lamp actually uses.
+    bloom: array<vec4<f32>, 64>,
+};
+@group(0) @binding(3) var<uniform> u_lights: Lights;
+
 @fragment
 fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
-    return textureSample(t_world, s_world, in.uv);
+    var color = textureSample(t_world, s_world, in.uv);
+    if (u_lights.darkness.w > 0.0) {
+        // World pixel this fragment covers: the texel of the 320x180 target plus the
+        // camera's top-left corner (light centres are authored in world space).
+        let world = u_lights.camera.xy + vec2<f32>(in.uv.x, in.uv.y) * vec2<f32>(320.0, 180.0);
+        var lit = vec3<f32>(0.0, 0.0, 0.0);
+        for (var i: u32 = 0u; i < 64u; i = i + 1u) {
+            let g = u_lights.geometry[i];
+            let end_r = g.w;
+            if (end_r < 2.0) {
+                continue; // vanilla skips these (LightingRenderer.cs:202)
+            }
+            let d = distance(world, g.xy);
+            if (d >= end_r) {
+                continue;
+            }
+            let start_r = g.z;
+            let span = end_r - start_r;
+            var t = 1.0;
+            if (span > 0.0 && d > start_r) {
+                t = 1.0 - (d - start_r) / span;
+            }
+            // Per-channel max, never a sum (GradientBlendState BlendFunction.Max).
+            lit = max(lit, u_lights.colour[i].xyz * t);
+        }
+        // Unlit pixels lose the full alpha, fully lit ones lose nothing.
+        color = vec4<f32>(max(color.rgb - u_lights.darkness.w * (1.0 - lit), vec3<f32>(0.0)), color.a);
+    }
+    // BloomPoint: an additive glow, which is how a lamp is visible in vanilla
+    // (Lamp.cs:18 adds a BloomPoint, not a VertexLight). BloomRenderer draws a white
+    // gradient at Radius scaled by Alpha and composites it additively
+    // (references/Celeste.exe.cs.d/Celeste/BloomRenderer.cs:71-77,105-110).
+    for (var j: u32 = 0u; j < 64u; j = j + 1u) {
+        let b = u_lights.bloom[j];
+        if (b.z <= 0.0 || b.w <= 0.0) {
+            continue;
+        }
+        let world2 = u_lights.camera.xy + vec2<f32>(in.uv.x, in.uv.y) * vec2<f32>(320.0, 180.0);
+        let d2 = distance(world2, b.xy);
+        if (d2 >= b.z) {
+            continue;
+        }
+        let glow = (1.0 - d2 / b.z) * b.w;
+        color = vec4<f32>(color.rgb + vec3<f32>(glow, glow, glow), color.a);
+    }
+    return color;
 }
 "#;
 

@@ -59,7 +59,22 @@ pub const MAP_MAGIC: &[u8; 8] = b"RELMAP\x00\x00";
 ///
 /// v4: room camera offset (`cameraOffsetX` / `cameraOffsetY`), `disableDownTransition`,
 /// trigger nodes and backdrop fade-in / FadeX / FadeY data.
-pub const MAP_VERSION: u32 = 5;
+///
+/// v5: document-level `load_seed`.
+///
+/// v6: `MapStyle::darkness_alpha`, the area's lighting darkening
+/// (`references/Celeste.exe.cs.d/Celeste/AreaData.cs:46`).
+pub const MAP_VERSION: u32 = 6;
+
+/// `MapStyle.darkness_alpha` default: vanilla `AreaData.DarknessAlpha = 0.05f`
+/// (`references/Celeste.exe.cs.d/Celeste/AreaData.cs:46`).
+pub const DEFAULT_DARKNESS_ALPHA: f32 = 0.05;
+
+/// Serde default hook for [`MapStyle::darkness_alpha`]; delegates to
+/// [`DEFAULT_DARKNESS_ALPHA`] so the value is written down once.
+fn default_darkness_alpha() -> f32 {
+    DEFAULT_DARKNESS_ALPHA
+}
 
 /// Complete structure of a `.map` file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -96,6 +111,15 @@ pub struct MapStyle {
     /// (default at `references/Celeste.exe.cs.d/Celeste/MapData.cs:35`, override at `references/Celeste.exe.cs.d/Celeste/MapData.cs:157-160`).
     #[serde(default)]
     pub background_color: [u8; 3],
+    /// How far the level is darkened before lights are added back
+    /// (vanilla `AreaData.DarknessAlpha`, `references/Celeste.exe.cs.d/Celeste/AreaData.cs:46`).
+    ///
+    /// Vanilla feeds it to `LightingRenderer.Alpha`
+    /// (`references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:59-60`), which subtracts a light map of at
+    /// most that strength from the finished gameplay buffer. The default here is the same
+    /// 0.05 the vanilla field defaults to, so a map without the value is not pitch black.
+    #[serde(default = "default_darkness_alpha")]
+    pub darkness_alpha: f32,
     /// Backgrounds drawn **before** the world (vanilla `<Backgrounds>`).
     #[serde(default)]
     pub backgrounds: Vec<Backdrop>,

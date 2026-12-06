@@ -261,7 +261,15 @@ mod tests {
         let bytes = fixtures::to_v1_bytes(&map);
         let loaded = load_map_bytes(&bytes).expect("v1 must migrate");
         fixtures::assert_v1_fields_survive(&map, &loaded).unwrap();
-        assert_eq!(loaded.style, MapStyle::default());
+        // A v1 file predates `darkness_alpha`, so the style equals the default **with**
+        // the vanilla lighting default migrated in (references/Celeste.exe.cs.d/Celeste/AreaData.cs:46).
+        assert_eq!(
+            loaded.style,
+            MapStyle {
+                darkness_alpha: crate::format::DEFAULT_DARKNESS_ALPHA,
+                ..MapStyle::default()
+            }
+        );
     }
 
     /// E.11 (golden): after the v2 backdrop migrates to v3, existing fields are byte-identical and
@@ -312,6 +320,40 @@ mod tests {
         assert!(!got.instant_out);
     }
 
+    /// E.11 (golden): a v5 file has no `darkness_alpha`, so the migration supplies
+    /// vanilla's default `AreaData.DarknessAlpha = 0.05f`
+    /// (references/Celeste.exe.cs.d/Celeste/AreaData.cs:46) rather than zero.
+    #[test]
+    fn v5_fixture_still_loads_and_migrates() {
+        let mut map = sample();
+        map.style.darkness_alpha = 0.2;
+        let bytes = fixtures::to_v5_bytes(&map);
+        let loaded = load_map_bytes(&bytes).expect("v5 must migrate");
+        assert_eq!(
+            loaded.style.darkness_alpha, 0.05,
+            "a v5 file predates the field, so it takes the vanilla default"
+        );
+        // Everything else survives.
+        assert_eq!(loaded.area, map.area);
+        assert_eq!(loaded.load_seed, map.load_seed);
+        assert_eq!(loaded.rooms.len(), map.rooms.len());
+    }
+
+    /// A current (v6) file keeps its darkness value across a write/read roundtrip.
+    #[test]
+    fn darkness_alpha_survives_a_roundtrip() {
+        let mut map = sample();
+        map.style.darkness_alpha = 0.15;
+        let dir = std::env::temp_dir().join(format!("releste-dark-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("dark.map");
+        save_map(&map, &path).expect("write");
+        let bytes = std::fs::read(&path).expect("read back");
+        let _ = std::fs::remove_dir_all(&dir);
+        let loaded = load_map_bytes(&bytes).expect("v6 must load");
+        assert_eq!(loaded.style.darkness_alpha, 0.15);
+    }
+
     /// E.11 (golden): a v4 file has no `load_seed`, so the migration supplies vanilla's
     /// unseeded value while every other field survives.
     #[test]
@@ -329,7 +371,15 @@ mod tests {
         assert_eq!(loaded.rooms.len(), map.rooms.len());
         assert_eq!(loaded.rooms[0].name, map.rooms[0].name);
         assert_eq!(loaded.rooms[0].tiles, map.rooms[0].tiles);
-        assert_eq!(loaded.style, map.style);
+        // `darkness_alpha` arrived in v6, so a v4 file cannot carry it; every other style
+        // field must be byte-identical.
+        assert_eq!(loaded.style.background_color, map.style.background_color);
+        assert_eq!(loaded.style.backgrounds, map.style.backgrounds);
+        assert_eq!(loaded.style.foregrounds, map.style.foregrounds);
+        assert_eq!(
+            loaded.style.darkness_alpha,
+            crate::format::DEFAULT_DARKNESS_ALPHA
+        );
     }
 
     /// A current (v5) file keeps its seed across a write/read roundtrip.

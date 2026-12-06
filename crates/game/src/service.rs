@@ -966,6 +966,27 @@ impl GameService {
         Camera::at(self.camera_pos(alpha))
     }
 
+    /// This frame's lighting: the area's darkness plus the current room's lights.
+    ///
+    /// Rebuilt every frame like the backdrop and grass draws, because hot reload can change
+    /// both the room and the entities in it. Vanilla collects lights per frame in
+    /// `LightingRenderer.BeforeRender` (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:115-178`).
+    pub fn render_lighting(&self) -> releste_render::lighting::Lighting {
+        let alpha = self.session.darkness_alpha();
+        let room_index = self
+            .session
+            .doc
+            .rooms
+            .iter()
+            .position(|r| r.name == self.current_room)
+            .unwrap_or(0);
+        releste_render::lighting::Lighting {
+            alpha,
+            lights: self.session.lights_in_room(room_index),
+            blooms: self.session.blooms_in_room(room_index),
+        }
+    }
+
     /// Poll for `.map` changes; on success swap the document and rebuild the static batch.
     ///
     /// Player position/velocity/facing are **not reset** (AGENTS.md 4.3).

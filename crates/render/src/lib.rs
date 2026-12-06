@@ -12,11 +12,13 @@ pub mod atlas;
 pub mod batch;
 pub mod camera;
 pub mod gpu;
+pub mod lighting;
 
 pub use atlas::{AtlasDescriptor, AtlasError, Sprite, SpriteAtlas, TextureGroup, TextureKind};
 pub use batch::{BatchError, BatchRange, SpriteBatch, SpriteDraw, SpriteVertex};
 pub use camera::{Camera, BASE_HEIGHT, BASE_WIDTH};
 pub use gpu::{GpuRenderer, GpuRendererConfig, RenderError};
+pub use lighting::{LightSource, MAX_LIGHTS};
 
 /// Draw layer. Lower values draw first.
 ///

@@ -664,7 +664,7 @@ impl Pipeline {
         let area_id = area_id_of(&area);
         let mut rooms = Vec::new();
         // Area-level `<Style>`: clear color + parallax backgrounds (appended in v2).
-        let style = convert_style(&map.root);
+        let style = convert_style(&map.root, chapter_index_of(&area));
 
         for level in map.root.children_named("levels") {
             for lv in level.children_named("level") {
@@ -852,6 +852,16 @@ impl Pipeline {
 }
 
 /// Directory area ID (stable, used for `EntityId` generation).
+/// The vanilla area id for a map name.
+///
+/// Map files are named after `ModeProperties.Path` (`0-Intro`, `2-OldSite`, ...), whose leading
+/// number is the chapter. Vanilla keys `DarknessAlpha` by `AreaData` order, which is the same
+/// number (`references/Celeste.exe.cs.d/Celeste/AreaData.cs:99` area_0 ... `:705` area_10).
+/// `area_id_of` cannot be used for this: it is a *string hash* for entity ids, not the chapter.
+fn chapter_index_of(area: &str) -> Option<usize> {
+    let digits: String = area.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<usize>().ok()
+}
 fn area_id_of(area: &str) -> u32 {
     let mut h = 0u32;
     for b in area.bytes() {
@@ -1103,9 +1113,36 @@ fn decal_texture(raw: &str) -> String {
 /// `references/Celeste.exe.cs.d/Celeste/MapData.cs:35` / `references/Celeste.exe.cs.d/Celeste/MapData.cs:157-160`), `<Backgrounds>` ->
 /// `MapData.Background`, `<Foregrounds>` -> `MapData.Foreground`
 /// (`references/Celeste.exe.cs.d/Celeste/MapData.cs:153-174`). When `<Style>` is missing the whole thing takes the vanilla default (black background, no backgrounds).
-fn convert_style(root: &MapBinElement) -> MapStyle {
+/// `AreaData.DarknessAlpha` per area, keyed by the vanilla area id.
+///
+/// Vanilla stores it per chapter (`references/Celeste.exe.cs.d/Celeste/AreaData.cs:46` default 0.05,
+/// then one assignment per area at :126, :184, :244, :318, :380, :446, :522, :591, :630, :694,
+/// :749). The .bin map carries no such attribute -- it is `AreaData`, not `MapData` -- so the
+/// converter has to supply it from this table. Order is the vanilla `Areas.Add` order.
+const AREA_DARKNESS_ALPHA: [f32; 11] = [
+    0.05, // area_0  0-Intro          (references/Celeste.exe.cs.d/Celeste/AreaData.cs:126)
+    0.05, // area_1  1-ForsakenCity   (:184)
+    0.15, // area_2  2-OldSite        (:244)
+    0.15, // area_3  3-CelestialResort(:318)
+    0.10, // area_4  4-GoldenRidge    (:380)
+    0.15, // area_5  5-MirrorTemple   (:446)
+    0.20, // area_6  6-Reflection     (:522)
+    0.05, // area_7  7-Summit         (:591)
+    0.05, // area_8  8-Epilogue       (:630)
+    0.05, // area_9  9-Core           (:694)
+    0.05, // area_10 LostLevels      (:749)
+];
+fn convert_style(root: &MapBinElement, chapter: Option<usize>) -> MapStyle {
+    // The darkness value comes from the area table, not from the map, so it is set even
+    // when the map has no `<Style>` element at all.
+    let darkness_alpha = chapter
+        .and_then(|id| AREA_DARKNESS_ALPHA.get(id).copied())
+        .unwrap_or(releste_map::DEFAULT_DARKNESS_ALPHA);
     let Some(style) = root.child("Style") else {
-        return MapStyle::default();
+        return MapStyle {
+            darkness_alpha,
+            ..MapStyle::default()
+        };
     };
 
     // Room name table: the wildcards in `only=` / `exclude=` are expanded at **conversion time** into concrete
@@ -1125,7 +1162,10 @@ fn convert_style(root: &MapBinElement) -> MapStyle {
         }
     }
 
-    let mut out = MapStyle::default();
+    let mut out = MapStyle {
+        darkness_alpha,
+        ..MapStyle::default()
+    };
     if let Some(hex) = style.attr("color").and_then(BinValue::as_str) {
         out.background_color = match hex_rgb(hex) {
             Some(rgb) => rgb,
