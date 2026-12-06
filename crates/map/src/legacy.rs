@@ -510,13 +510,6 @@ pub fn migrate_v2_to_v3(doc: v2::MapDocument) -> v3::MapDocument {
     }
 }
 
-/// Migrate a v3 document to the current version (v4).
-///
-/// v4 only appended the room camera offset, `disableDownTransition` and trigger nodes. Old files have no such
-/// expressiveness, so they take the neutral value: zero camera offset (vanilla multiplies it by `(48, 32)`,
-/// `references/Celeste.exe.cs.d/Celeste/Level.cs:437-439`, so zero means "no offset"), down transitions allowed
-/// and no trigger nodes -- the migrated document behaves exactly like the v3 interpreter.
-
 /// The on-disk structure when `MAP_VERSION == 4` (used only to decode old files).
 ///
 /// v4 -> v5 appended `load_seed` to the **document**, so only [`v4::MapDocument`] needs a
@@ -554,6 +547,12 @@ pub mod v4 {
     }
 }
 
+/// Migrate a v3 document to v4.
+///
+/// v4 only appended the room camera offset, `disableDownTransition` and trigger nodes. Old files have no such
+/// expressiveness, so they take the neutral value: zero camera offset (vanilla multiplies it by `(48, 32)`,
+/// `references/Celeste.exe.cs.d/Celeste/Level.cs:437-439`, so zero means "no offset"), down transitions allowed
+/// and no trigger nodes -- the migrated document behaves exactly like the v3 interpreter.
 pub fn migrate_v3_to_v4(doc: v3::MapDocument) -> v4::MapDocument {
     fn backdrop(bd: v3::Backdrop) -> crate::format::Backdrop {
         crate::format::Backdrop {

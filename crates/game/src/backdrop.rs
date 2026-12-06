@@ -94,10 +94,38 @@ impl Snow {
         let target = if visible { Fx::one() } else { Fx::zero() };
         approach(&mut self.visible_fade, target, dt * Fx::from_int(2));
         let drift = Fx::from_ratio(1, 5); // vanilla's 0.2f
+        let view_w = Fx::from_f32(VIEW_W);
+        let view_h = Fx::from_f32(VIEW_H);
         for p in &mut self.particles {
             p.x -= p.speed * dt;
             p.y += p.phase.sin() * p.speed * drift * dt;
             p.phase += dt;
+            // Keep the accumulators bounded.
+            //
+            // Vanilla stores `Position` / `Sin` as f32, whose range is far beyond any
+            // session length, so it never wraps them. This engine stores them as Q16.16
+            // in an i32: an unwrapped `x` overflows after roughly
+            // 2^31 / (65536 * 5 px/tick) ticks, about 109 seconds of snow, which panics
+            // in debug builds and silently wraps in release. The render path already
+            // reduces each flake modulo the viewport
+            // (references/Celeste.exe.cs.d/Celeste/Snow.cs:86 `mod(Position.X - camera.X, 320f)`),
+            // so wrapping here is identical on screen and only stops the drift growing.
+            if p.x < Fx::zero() {
+                p.x += view_w;
+            } else if p.x >= view_w {
+                p.x -= view_w;
+            }
+            if p.y < Fx::zero() {
+                p.y += view_h;
+            } else if p.y >= view_h {
+                p.y -= view_h;
+            }
+            // `phase` only feeds `sin`, which reduces modulo 2*pi itself
+            // (crates/math/src/trig.rs:38), so it needs a guard but no wrap: wrapping it
+            // would make the phase non-monotonic for callers that read it.
+            if p.phase.abs() > Fx::from_int(1_000_000) {
+                p.phase = Fx::zero();
+            }
         }
     }
 
@@ -436,5 +464,48 @@ mod tests {
         assert!(fg.same_kind("snowfg"));
         assert!(!fg.same_kind("snowbg"));
         assert!(bg.same_kind("snowbg"));
+    }
+
+    /// Snow must survive a long session.
+    ///
+    /// The accumulator is Q16.16 in an i32: before the wrap, an unwrapped `x` overflowed
+    /// after roughly 2^31 / (65536 * 5 px/tick) ticks -- about 109 seconds of snow -- and
+    /// panicked in debug builds (release would silently wrap). Vanilla never hits this
+    /// because its `Position` is an f32, and the visible result is identical once the
+    /// flake is reduced modulo the viewport at render time
+    /// (references/Celeste.exe.cs.d/Celeste/Snow.cs:86).
+    #[test]
+    fn snow_survives_hours_of_ticks_without_overflowing() {
+        let mut snow = Snow::new(false, 77);
+        // ~3.6 hours of snow, far past the old 109 second ceiling.
+        for _ in 0..800_000 {
+            snow.update(true, DT);
+        }
+        for p in &snow.particles {
+            assert!(p.x >= Fx::zero(), "x left its bounded range: {:?}", p.x);
+            assert!(
+                p.x <= Fx::from_f32(VIEW_W),
+                "x above the viewport: {:?}",
+                p.x
+            );
+            assert!(p.y >= Fx::zero(), "y left its bounded range: {:?}", p.y);
+        }
+    }
+
+    /// Wrapping must not move a flake on screen: the render step reduces modulo the
+    /// viewport anyway, so a flake shifted by exactly one viewport width lands on the
+    /// same pixel.
+    #[test]
+    fn wrapping_a_flake_does_not_move_it_on_screen() {
+        let mut snow = Snow::new(false, 21);
+        let before = draws(&snow);
+        for p in &mut snow.particles {
+            p.x -= Fx::from_f32(VIEW_W);
+        }
+        snow.update(true, Fx::zero());
+        let after = draws(&snow);
+        for (a, b) in before.iter().zip(after.iter()) {
+            assert_eq!(a.position, b.position, "a wrapped flake must not move");
+        }
     }
 }
