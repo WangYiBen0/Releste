@@ -641,8 +641,11 @@ impl Pipeline {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "unknown".into());
 
-            let rel = PathBuf::from(format!("maps/{stem}.map"));
-            // Rooms go to `maps/<namespace>/`, beside `resources/<namespace>/`.
+            // `safe_map_out` already prefixes `maps/<namespace>/`, so the relative path is
+            // just the file name. It used to carry a `maps/` prefix of its own, which
+            // produced `maps/<namespace>/maps/<name>.map` -- one directory too deep, and
+            // the reason `--output . --namespace Gameplay` looked like it wrote nothing.
+            let rel = PathBuf::from(format!("{stem}.map"));
             let out = self.safe_map_out(&rel)?;
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent)

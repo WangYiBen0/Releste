@@ -25,6 +25,7 @@ mod shake;
 mod skin;
 mod sprites;
 mod tiles;
+mod triggers;
 mod ui;
 
 use std::path::PathBuf;

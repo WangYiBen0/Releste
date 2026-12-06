@@ -2378,6 +2378,16 @@ fn merge_room_grid(
     // current room leaves the neighbours empty, and every seam then autotiles as an
     // exposed edge -- the wall visibly breaks at the room border.
     let mut merged = releste_map::Tileset::new(atlas, level_size.0, level_size.1);
+    let mut occupied = vec![false; (level_size.0 as usize) * (level_size.1 as usize)];
+    let set =
+        |merged: &mut releste_map::Tileset, occupied: &mut Vec<bool>, gx: i32, gy: i32, v: u16| {
+            if gx < 0 || gy < 0 || gx >= merged.width as i32 || gy >= merged.height as i32 {
+                return;
+            }
+            let idx = (gy as usize) * (merged.width as usize) + gx as usize;
+            merged.set(gx as u32, gy as u32, v);
+            occupied[idx] = true;
+        };
     for room in rooms {
         let tiles = pick(room);
         let (ox, oy) = origin_of(room);
@@ -2389,12 +2399,74 @@ fn merge_room_grid(
                 if value == 0 {
                     continue;
                 }
-                let gx = ox + tx as i32;
-                let gy = oy + ty as i32;
-                if gx < 0 || gy < 0 {
+                set(
+                    &mut merged,
+                    &mut occupied,
+                    ox + tx as i32,
+                    oy + ty as i32,
+                    value,
+                );
+            }
+        }
+        // "Grow each room outwards by up to 3 tiles so its edge tiles visually continue"
+        // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:182-212 for the background,
+        // :238-268 for the solids). Vanilla copies the edge cell outwards while the target
+        // cell is not already claimed by a room (`virtualMap3`); this is what gives the
+        // bottom row a tile *below* it, and therefore the correct bottom-edge texture
+        // instead of being cut off at the room border.
+        for tx in 0..tiles.width {
+            let gx = ox + tx as i32;
+            if let Some(top) = tiles.get(tx, 0) {
+                if top != 0 {
+                    for d in 1..4 {
+                        let gy = oy - d;
+                        if gy < 0 || occupied[(gy as usize) * (level_size.0 as usize) + gx as usize]
+                        {
+                            break;
+                        }
+                        set(&mut merged, &mut occupied, gx, gy, top);
+                    }
+                }
+            }
+            if let Some(bottom) = tiles.get(tx, tiles.height - 1) {
+                if bottom != 0 {
+                    for d in 1..4 {
+                        let gy = oy + tiles.height as i32 - 1 + d;
+                        if gy >= level_size.1 as i32
+                            || occupied[(gy as usize) * (level_size.0 as usize) + gx as usize]
+                        {
+                            break;
+                        }
+                        set(&mut merged, &mut occupied, gx, gy, bottom);
+                    }
+                }
+            }
+        }
+        for ty in (oy - 4)..(oy + tiles.height as i32 + 4) {
+            for (edge_x, edge_tx) in [(0u32, 0i32), (tiles.width - 1, tiles.width as i32 - 1)] {
+                let _ = edge_x;
+                if ty < 0 || ty >= level_size.1 as i32 {
                     continue;
                 }
-                merged.set(gx as u32, gy as u32, value);
+                let src_y = (ty - oy).max(0).min(tiles.height as i32 - 1) as u32;
+                let Some(value) = tiles.get(edge_tx as u32, src_y) else {
+                    continue;
+                };
+                if value == 0 {
+                    continue;
+                }
+                let gx = ox + edge_tx;
+                let dir: i32 = if edge_tx == 0 { -1 } else { 1 };
+                for d in 1..4 {
+                    let nx = gx + dir * d;
+                    if nx < 0 || nx >= level_size.0 as i32 {
+                        break;
+                    }
+                    if occupied[(ty as usize) * (level_size.0 as usize) + nx as usize] {
+                        break;
+                    }
+                    set(&mut merged, &mut occupied, nx, ty, value);
+                }
             }
         }
     }

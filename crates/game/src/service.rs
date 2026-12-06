@@ -281,6 +281,11 @@ pub struct GameService {
     /// on the previous tick, so `OnEnter` fires exactly once per overlap start
     /// (`references/Celeste.exe.cs.d/Celeste/Player.cs:1863-1881`).
     camera_offset_inside: Vec<usize>,
+    /// Trigger indices already fired in this room, so `OnEnter` runs once per overlap
+    /// (`references/Celeste.exe.cs.d/Celeste/Trigger.cs:100-130`).
+    triggers_fired: Vec<usize>,
+    /// Respawn point override set by `changeRespawnTrigger` (vanilla `Session.RespawnPoint`).
+    respawn_point: Option<Vec2>,
 }
 
 impl GameService {
@@ -351,6 +356,8 @@ impl GameService {
             // (`references/Celeste.exe.cs.d/Celeste/Level.cs:437-439`); no trigger has fired yet.
             camera_offset: None,
             camera_offset_inside: Vec::new(),
+            triggers_fired: Vec::new(),
+            respawn_point: None,
         }
     }
 
@@ -664,6 +671,75 @@ impl GameService {
             });
         }
         found
+    }
+    /// Fire the trigger entities the player has walked into.
+    ///
+    /// Vanilla creates one entity per `LevelData.Triggers` entry and relies on the scene's
+    /// `OnEnter` / `OnStay` / `OnLeave` bookkeeping (`references/Celeste.exe.cs.d/Celeste/Level.cs:1184-1260`).
+    /// The engine has no generic entity callbacks, so the overlap test runs here and a
+    /// trigger fires once per room visit; leaving and re-entering the room arms it again.
+    ///
+    /// Kinds the engine cannot honour are reported once per kind instead of being skipped
+    /// silently (AGENTS.md 15.9).
+    fn update_triggers(&mut self) {
+        let Some(room) = self
+            .session
+            .doc
+            .rooms
+            .iter()
+            .find(|r| r.name == self.current_room)
+        else {
+            return;
+        };
+        let pos = self.player.pos;
+        let origin = room.origin();
+        for (index, trigger) in room.triggers.iter().enumerate() {
+            if !Self::player_in_trigger(pos, room, trigger) {
+                continue;
+            }
+            let Some(kind) = crate::triggers::TriggerKind::parse(&trigger.kind) else {
+                if self
+                    .session
+                    .warn_once(&format!("trigger-kind:{}", trigger.kind))
+                {
+                    warn!(
+                        room = %room.name,
+                        kind = %trigger.kind,
+                        "trigger kind is not implemented; its data is inert"
+                    );
+                }
+                continue;
+            };
+            if self.triggers_fired.contains(&index) {
+                continue;
+            }
+            self.triggers_fired.push(index);
+            let target_of = |t: &releste_map::TriggerData| {
+                t.nodes.first().map(|&(nx, ny)| {
+                    Vec2::from_f32s(origin.x.to_f32() + nx, origin.y.to_f32() + ny)
+                })
+            };
+            let Some(event) = crate::triggers::event_for(kind, trigger, target_of) else {
+                continue;
+            };
+            match event {
+                crate::triggers::TriggerEvent::RespawnPoint { target } => {
+                    // `ChangeRespawnTrigger` moves the session's respawn point
+                    // (references/Celeste.exe.cs.d/Celeste/ChangeRespawnTrigger.cs:30-44).
+                    self.respawn_point = Some(target);
+                    info!(room = %room.name, x = target.x.to_f32(), y = target.y.to_f32(), "respawn point moved");
+                }
+                crate::triggers::TriggerEvent::Event { name, on_spawn } => {
+                    info!(room = %room.name, event = %name, on_spawn, "trigger fired");
+                }
+                crate::triggers::TriggerEvent::Music { track, alt } => {
+                    info!(room = %room.name, track = %track, alt, "music trigger fired");
+                }
+                crate::triggers::TriggerEvent::Wind { pattern } => {
+                    info!(room = %room.name, pattern = %pattern, "wind trigger fired");
+                }
+            }
+        }
     }
     /// The `CameraOffsetTrigger` value at a player position, if any.
     ///
@@ -1027,6 +1103,7 @@ impl GameService {
             // remain untouched (AGENTS.md 4.3).
             self.camera_offset = None;
             self.camera_offset_inside.clear();
+            self.triggers_fired.clear();
         }
         self.static_dirty = true;
         self.reloads += 1;
@@ -1173,6 +1250,7 @@ impl GameService {
             // before it computes the camera (`references/Celeste.exe.cs.d/Celeste/Player.cs:1861-1894`), so an
             // entered `cameraOffsetTrigger` affects the very same tick.
             self.update_camera_offset_triggers();
+            self.update_triggers();
             self.update_camera();
             // EnforceBounds: transition triggering/bounds clamping, after physics (references/Celeste.exe.cs.d/Celeste/Player.cs:1917).
             self.check_room_transition();
@@ -1567,6 +1645,7 @@ impl GameService {
         // trigger latched; the trigger overlap set belongs to the old room, so it restarts empty too.
         self.camera_offset = None;
         self.camera_offset_inside.clear();
+        self.triggers_fired.clear();
         // hitbox top-left = bottom-center - (W/2, H).
         let player_to = player_to - Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H);
         self.transition = Some(RoomTransition {
