@@ -679,16 +679,17 @@ impl Pipeline {
                 let x = lv.attr("x").and_then(BinValue::as_i64).unwrap_or(0) as f32;
                 let y = lv.attr("y").and_then(BinValue::as_i64).unwrap_or(0) as f32;
 
-                let tiles = lv
-                    .child("solids")
-                    .map(tileset_from_element)
-                    .unwrap_or_default();
-                let bg = lv.child("bg").map(tileset_from_element).unwrap_or_default();
-
-                // The decoration layer uses the room's tile size as its grid (vanilla `ReadCSVIntGrid`
-                // also opens the table at `LevelData.TileBounds` width/height, references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:286-292).
+                // The grid is the level's TileBounds, not the text extent (references/Celeste.exe.cs.d/Celeste/LevelData.cs:76).
                 let tile_w = ((width / TILE_PX).ceil().max(1.0)) as u32;
                 let tile_h = ((height / TILE_PX).ceil().max(1.0)) as u32;
+                let tiles = lv
+                    .child("solids")
+                    .map(|el| tileset_from_element(el, tile_w, tile_h))
+                    .unwrap_or_default();
+                let bg = lv
+                    .child("bg")
+                    .map(|el| tileset_from_element(el, tile_w, tile_h))
+                    .unwrap_or_default();
                 let bg_scenery = lv
                     .child("bgtiles")
                     .map(|el| csv_tileset(el, tile_w, tile_h))
@@ -918,7 +919,16 @@ fn sprite_out_rel(stem: &str, group: &str, sprite: &str, ext: &str) -> String {
 const TILE_ALPHABET: &str = "0123456789abcdefghijklmnopqrstuvwxyz";
 
 /// Build a [`Tileset`] from the `innerText` of a `<solids>` / `<bg>` element.
-fn tileset_from_element(el: &MapBinElement) -> Tileset {
+/// Convert a solid / bg tile grid.
+///
+/// The grid is sized from the **level's** tile bounds, not from the text: vanilla
+/// `LevelLoader` copies each layer into one `VirtualMap` sized `mapData.TileBounds`
+/// (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:96-128), and `LevelData.TileBounds`
+/// is `Bounds / 8` rounded up (references/Celeste.exe.cs.d/Celeste/LevelData.cs:76). Sizing
+/// from the text instead produced short grids: `lvl_0` is 56 tiles wide but its `bg`
+/// strip only ran 53 characters, so the layer came out 53 wide and the room's last
+/// three columns drew no background at all -- visible as floating terrain.
+fn tileset_from_element(el: &MapBinElement, width: u32, height: u32) -> Tileset {
     let atlas = el
         .attr("tileset")
         .and_then(BinValue::as_str)
@@ -940,12 +950,16 @@ fn tileset_from_element(el: &MapBinElement) -> Tileset {
         r
     };
 
-    let height = rows.len() as u32;
-    let width = rows.iter().map(|r| r.len()).max().unwrap_or(0) as u32;
     let mut tiles = vec![0u16; (width as usize) * (height as usize)];
 
     for (y, row) in rows.iter().enumerate() {
+        if y >= height as usize {
+            break; // vanilla writes only what fits in TileBounds
+        }
         for (x, ch) in row.chars().enumerate() {
+            if x >= width as usize {
+                break;
+            }
             let Some(pos) = TILE_ALPHABET.find(ch) else {
                 continue;
             };
