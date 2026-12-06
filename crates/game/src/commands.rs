@@ -477,7 +477,7 @@ mod tests {
         junk.extend(std::iter::repeat_n(b'1', 4096));
         let events = d.feed(&junk);
         assert!(
-            events.iter().any(|e| *e == Event::Interrupt),
+            events.contains(&Event::Interrupt),
             "a runaway CSI must be reported, got {events:?}"
         );
         // And the stream still works afterwards.
