@@ -700,15 +700,19 @@ impl GameService {
                 warn!("sprite batch full; player draw dropped");
             }
         }
-        // Dust particles sit at `Layer::Effects`, i.e. in front of the player: vanilla
-        // `Level.Particles` has Depth -8000 versus the player's -10000, and larger Depth
-        // draws first (`references/Celeste.exe.cs.d/Monocle/EntityList.cs:26`), so the dust renders on top.
+        // Dust goes to `Level.Particles`, **not** `ParticlesFG`
+        // (`references/Celeste.exe.cs.d/Celeste/Dust.cs:21` emits into `level.Particles`), and that system has
+        // `Depth = -8000` (`references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:80`). Larger depth draws
+        // first (`references/Celeste.exe.cs.d/Monocle/EntityList.cs:26`), so the dust lands **after** the
+        // player (0) and **before** the solid tiles (-10000): dust is drawn over Madeline but
+        // the walls still cover it. Using `Effects` (`ParticlesFG`, -50000) would put the
+        // dust in front of the terrain, which vanilla never does.
         let mut dust = Vec::new();
         self.particles.push_draws(
             &mut dust,
             &self.session,
             gpu,
-            releste_render::Layer::Effects.value(),
+            releste_render::Layer::Particles.value(),
             self.smooth_motion,
         );
         for draw in dust {

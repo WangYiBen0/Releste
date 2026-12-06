@@ -24,12 +24,10 @@ pub(crate) type SpriteUv = ((f32, f32), (f32, f32));
 /// World pixels per tile (320 / 40 = 8px for `lvl_-1`).
 const TILE: f32 = sprites::TILE_PX as f32;
 
-/// Draw layer for `introCrusher`: vanilla `Depth = -10501` (`references/Celeste.exe.cs.d/Celeste/IntroCrusher.cs:25`),
-/// where smaller values draw in front -- ahead of SolidTiles' -10000 (`references/Celeste.exe.cs.d/Celeste/SolidTiles.cs:19`), with
-/// the player (`0`) further back still, but in front of the foreground parallax layer
-/// that is drawn last. The engine layer order (smaller value draws first) uses
-/// `Effects(300) < this layer < Foreground(500)`.
-const LAYER_INTRO_CRUSHER: i32 = Layer::Foreground.value() - 100;
+/// Draw layer for `introCrusher`: vanilla `Depth = -10501`
+/// (`references/Celeste.exe.cs.d/Celeste/IntroCrusher.cs:25`), the front-most world layer after
+/// `ParticlesFG`. See [`Layer::IntroCrusher`].
+const LAYER_INTRO_CRUSHER: i32 = Layer::IntroCrusher.value();
 
 /// The fallback atlas vanilla consults when a `atlas="game"` texture is absent from
 /// Gameplay (`references/Celeste.exe.cs.d/Celeste/MapData.cs:345-362`): `GFX.Misc`. The content pipeline writes it as one
@@ -37,43 +35,36 @@ const LAYER_INTRO_CRUSHER: i32 = Layer::Foreground.value() - 100;
 const MISC_ATLAS: &str = "Misc";
 
 /// Draw layer for `wire` (`above=false`): vanilla `Depth = 2000`
-/// (`references/Celeste.exe.cs.d/Celeste/Wire.cs:20`) -- drawn after the background layer and before the
-/// terrain and the player (in vanilla, smaller values draw in front). The engine layer
-/// order (smaller value draws first) places it between
-/// `BgTiles(-500)` and `Tiles(0)`.
-const LAYER_WIRE: i32 = Layer::BgTiles.value() + 100;
+/// (`references/Celeste.exe.cs.d/Celeste/Wire.cs:20`) -- behind the terrain, in front of the
+/// background tiles. See [`Layer::Wire`].
+const LAYER_WIRE: i32 = Layer::Wire.value();
 
-/// Draw layer for `wire above=true`: vanilla `Depth = -8500` (`references/Celeste.exe.cs.d/Celeste/Wire.cs:25`) -- before the
-/// player and after the terrain. The engine draws terrain after the player, so the two
-/// vanilla orders cannot both hold; take "before the player, before the crusher and the
-/// foreground": after `Player(200)` and before `LAYER_INTRO_CRUSHER(400)` /
-/// `Foreground(500)`. 0-Intro has no `above` wire (the property table has no such key).
-const LAYER_WIRE_ABOVE: i32 = Layer::Player.value() + 150;
+/// Draw layer for `wire above=true`: vanilla `Depth = -8500`
+/// (`references/Celeste.exe.cs.d/Celeste/Wire.cs:20`) -- in front of the terrain and the player,
+/// behind `Particles`. See [`Layer::WireAbove`].
+const LAYER_WIRE_ABOVE: i32 = Layer::WireAbove.value();
 
 /// Draw layer for `BridgeTile`: vanilla sets no Depth -> `Entity.Depth` defaults to
-/// `0` (property at `references/Celeste.exe.cs.d/Monocle/Entity.cs:30`), the same depth as the player; the engine
-/// uses `Entities(100)` -- after the terrain and before the player (the planks lie in
-/// front of the terrain and Madeline walks over them).
+/// `0` (property at `references/Celeste.exe.cs.d/Monocle/Entity.cs:30`), the same depth as the player.
+/// See [`Layer::Entities`].
 const LAYER_BRIDGE: i32 = Layer::Entities.value();
 
 /// Draw layer for the `bgtiles` decoration overlay.
 ///
 /// Vanilla does **not** give `bgtiles` its own depth: the loader overlays the grid
-/// **into** the background tile grid (`LevelLoader`, `references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:283-287`:
+/// **into** the background tile grid (`references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:283-287`:
 /// `backgroundTiles.Tiles.Overlay(GFX.SceneryTiles, tiles, ...)`), so those cells stop
 /// showing the autotiled `bgDirt` tile and show the scenery tile instead, all at
 /// `BackgroundTiles.Depth = 10000`. The engine keeps them as a separate pass, so this
-/// must sit just **in front of** `BgTiles` -- putting it behind would let the `bg` layer
+/// must sort immediately after `BgTiles` -- putting it before would let the `bg` layer
 /// paint over it.
 const LAYER_BG_SCENERY: i32 = Layer::BgTiles.value() + 20;
 
-/// Draw layer for `bgdecals`: vanilla `Depth = 9000` (`references/Celeste.exe.cs.d/Celeste/Level.cs:1293-1296`).
+/// Draw layer for `bgdecals`: vanilla `Depth = 9000` (`references/Celeste.exe.cs.d/Celeste/Level.cs:1295`).
 ///
 /// Vanilla draws the **larger** depth first, so `BackgroundTiles` (10000) and its
-/// `bgtiles` overlay are behind the background decals (9000), and both are behind
-/// `SolidTiles` (-10000). Mirrored here: in front of `LAYER_BG_SCENERY`, behind
-/// `Layer::Tiles(0)`.
-const LAYER_BG_DECAL: i32 = Layer::BgTiles.value() + 50;
+/// `bgtiles` overlay are behind the background decals (9000). See [`Layer::BgDecal`].
+const LAYER_BG_DECAL: i32 = Layer::BgDecal.value();
 
 /// Vanilla `Decal.AnimationSpeed` default: 12 animation frames per second
 /// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:130`):
@@ -87,19 +78,18 @@ const FINAL_FLAG_FRAMES_PER_SECOND: i32 = 6;
 
 /// Draw layer for the `fgtiles` decoration overlay.
 ///
-/// Vanilla overlays `fgtiles` **into** the solid tile grid (`LevelLoader`, `references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:288-293`:
+/// Vanilla overlays `fgtiles` **into** the solid tile grid (`references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:288-293`:
 /// `solidTiles.Tiles.Overlay(GFX.SceneryTiles, tiles, ...)`), so the decorations are drawn
 /// cell by cell among the solid tiles. The engine keeps them in a separate pass, so they
-/// go immediately after `Tiles(0)`: in front of the terrain, behind the entities.
+/// sort immediately after `Layer::Tiles`, i.e. with the solids and in front of the player.
 const LAYER_FG_SCENERY: i32 = Layer::Tiles.value() + 50;
 
-/// Draw layer for `fgdecals`: vanilla `Depth = -10500` (`references/Celeste.exe.cs.d/Celeste/Level.cs:1289-1292`).
+/// Draw layer for `fgdecals`: vanilla `Depth = -10500` (`references/Celeste.exe.cs.d/Celeste/Level.cs:1291`).
 ///
-/// In vanilla the smaller depth draws in front, so the foreground decals are in front of
-/// the player (`0`) and of the `wire above` (-8500), but behind the `introCrusher`
-/// (-10501). Mirrored here: after `LAYER_WIRE_ABOVE(350)` and before
-/// `LAYER_INTRO_CRUSHER(400)`.
-const LAYER_FG_DECAL: i32 = Layer::Foreground.value() - 120;
+/// In vanilla the smaller depth draws in front, so the foreground decals sit in front of
+/// the player (`0`) and of `wire above` (-8500), but behind `introCrusher` (-10501).
+/// See [`Layer::FgDecal`].
+const LAYER_FG_DECAL: i32 = Layer::FgDecal.value();
 
 /// The 16-segment polyline of one `Wire`: returns `(start, length, rotation radians)`
 /// per segment.
