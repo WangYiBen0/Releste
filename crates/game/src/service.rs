@@ -286,6 +286,10 @@ pub struct GameService {
     triggers_fired: Vec<usize>,
     /// Respawn point override set by `changeRespawnTrigger` (vanilla `Session.RespawnPoint`).
     respawn_point: Option<Vec2>,
+    /// Total deaths this session (vanilla `Session.Deaths`).
+    pub deaths: u64,
+    /// Deaths since the current level/area started (vanilla `Session.DeathsInCurrentLevel`).
+    pub deaths_in_current_level: u64,
 }
 
 impl GameService {
@@ -358,6 +362,8 @@ impl GameService {
             camera_offset_inside: Vec::new(),
             triggers_fired: Vec::new(),
             respawn_point: None,
+            deaths: 0,
+            deaths_in_current_level: 0,
         }
     }
 
@@ -672,6 +678,21 @@ impl GameService {
         }
         found
     }
+    /// Register a death that started this tick. `Player::take_death_start` is cleared
+    /// on read, so the guarded `Die` counts once per death (vanilla `session.Deaths++`
+    /// and `session.DeathsInCurrentLevel++` inside `Player.Die`).
+    fn register_deaths(&mut self) {
+        if self.player.take_death_start() {
+            self.deaths += 1;
+            self.deaths_in_current_level += 1;
+            info!(
+                deaths = self.deaths,
+                deaths_in_level = self.deaths_in_current_level,
+                "player died"
+            );
+        }
+    }
+
     /// Fire the trigger entities the player has walked into.
     ///
     /// Vanilla creates one entity per `LevelData.Triggers` entry and relies on the scene's
@@ -726,7 +747,10 @@ impl GameService {
                 crate::triggers::TriggerEvent::RespawnPoint { target } => {
                     // `ChangeRespawnTrigger` moves the session's respawn point
                     // (references/Celeste.exe.cs.d/Celeste/ChangeRespawnTrigger.cs:30-44).
+                    // If a death is already running, the queued anchor is updated too, so
+                    // the dead body eases in to the point the player just touched.
                     self.respawn_point = Some(target);
+                    self.player.begin_respawn(target);
                     info!(room = %room.name, x = target.x.to_f32(), y = target.y.to_f32(), "respawn point moved");
                 }
                 crate::triggers::TriggerEvent::Event { name, on_spawn } => {
@@ -941,11 +965,23 @@ impl GameService {
         if !self.smooth_motion {
             pos = pos.floor();
         }
+        // While dying or respawning the player is drawn as the dead body: vanilla
+        // removes the player from the scene and draws `PlayerDeadBody` carrying the
+        // same sprite. Here the hitbox stays put and the death/respawn ease offset and
+        // scale are applied as a presentation-only stand-in (see
+        // [`Player::render_offset`] / [`Player::render_scale`]).
+        if self.player.is_dead() {
+            pos += self.player.render_offset();
+        }
         self.session.player_draws(
             &|id| gpu.texture_size(id),
             pos,
             self.player.facing < 0,
-            self.player.sprite_scale(),
+            if self.player.is_dead() {
+                self.player.render_scale()
+            } else {
+                self.player.sprite_scale()
+            },
             self.player.hair_color(),
             self.player
                 .anim_frame_texture(&self.session.anims)
@@ -1237,6 +1273,10 @@ impl GameService {
                 dashes: self.player.dashes,
             };
             self.player.update(&self.input, &self.session);
+            // `Player.Die` guards with `if (!Dead && ...)`, so each death is registered
+            // exactly once; vanilla increments `session.Deaths` inside that guard
+            // (references/Celeste.exe.cs.d/Celeste/Player.cs:2862-2915).
+            self.register_deaths();
             self.emit_player_audio(audio_before);
             // UpdateSprite + Sprite.Update (references/Celeste.exe.cs.d/Celeste/Player.cs:1817/references/Celeste.exe.cs.d/Celeste/Player.cs:1573: per-frame animation advance).
             self.player

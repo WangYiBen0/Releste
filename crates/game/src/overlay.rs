@@ -15,6 +15,7 @@
 //! with [`Camera::screen_to_world`], which is exact for the identity zoom the game runs at;
 //! the same round-trip is what makes a quad land on the pixel it was asked for.
 
+use crate::player::PlayerPhase;
 use releste_math::{Fx, Vec2};
 use releste_render::{Camera, GpuRenderer, Layer, Sprite, SpriteDraw};
 
@@ -266,6 +267,14 @@ fn readout_lines(service: &GameService) -> Vec<String> {
             p.dashes, p.max_dashes, p.on_ground, p.ducking
         ),
         format!("stamina {:.0}", p.stamina.to_f32()),
+        format!(
+            "phase {}",
+            match p.phase() {
+                PlayerPhase::Alive => "alive",
+                PlayerPhase::Dying => "dying",
+                PlayerPhase::Respawning => "respawning",
+            }
+        ),
     ]
 }
 

@@ -108,7 +108,7 @@ once per kind.
 
 | System | Status | Notes |
 |---|---|---|
-| Death and respawn | **no** | No death state; falling out is clamped (`docs/player-parity.md` 2). |
+| Death and respawn | partial | Fall death, the dead-body slide and the respawn ease to the respawn point are implemented (`Player::die`/`Player::respawn`, `crates/game/src/player.rs`), and the service counts deaths in the session. Death is triggered only by falling out of the level; death from other causes, and the Invincible assist (`Assists.cs`) are not. |
 | `Level.Wind` | **no** | Wind zones and their drift are inert. |
 | Flags / session flags | **no** | Nothing gates on flags yet. |
 | `objtiles` layer | **no** | Not in the map format, so not drawn. |

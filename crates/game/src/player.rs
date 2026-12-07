@@ -504,6 +504,24 @@ pub struct Player {
     /// Pending horizontal push speed (vanilla `hopWaitXSpeed`, references/Celeste.exe.cs.d/Celeste/Player.cs:4133:
     /// `Facing * 100f`).
     hop_wait_x_speed: Fx,
+    /// Death/respawn phase (vanilla Player.Dead and the intro respawn ease).
+    pub phase: PlayerPhase,
+    /// Seconds spent in the current death/respawn phase.
+    death_timer: f32,
+    /// Slide direction of the dead body (vanilla PlayerDeadBody bounce).
+    death_direction: i32,
+    /// Visual offset of the dying/respawning body, in world pixels.
+    dead_offset: Vec2,
+    /// Body scale while dying or respawning (vanilla 1.5 -> 1.0 on death,
+    /// (1.5, 0.5) -> (1, 1) on respawn).
+    dead_scale: [f32; 2],
+    /// Set the moment [`Player::die`] starts a death, so the service can register
+    /// the death exactly once (vanilla `session.Deaths++` sits inside the guarded Die).
+    death_started: bool,
+    /// Respawn anchor queued at death time and applied when the dead-body routine
+    /// ends (vanilla `PlayerDeadBody.DeathRoutine.End` -> `Level.Reload`, which builds
+    /// a new player at `Session.RespawnPoint`).
+    respawn_at: Option<Vec2>,
 }
 
 /// Fx version of `Math.Sign(before.X) == Math.Sign(speed.X)` (references/Celeste.exe.cs.d/Celeste/Player.cs:4519).
@@ -518,6 +536,29 @@ fn lerp_color(current: &mut [f32; 4], target: [f32; 4], t: f32) {
         *c += (t_target - *c) * t;
     }
 }
+
+/// Where the player is in the death/respawn cycle.
+///
+/// Vanilla models this as Player.Dead plus two coroutines: PlayerDeadBody (the
+/// body that flies off) and Player.IntroRespawnBegin/End (the body sliding back to
+/// the spawn point, references/Celeste.exe.cs.d/Celeste/Player.cs:2862-2915,
+/// :6136-6170).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerPhase {
+    /// Normal play.
+    Alive,
+    /// Player.Die running the dead-body routine.
+    Dying,
+    /// The respawn ease sliding the body back to the spawn point.
+    Respawning,
+}
+
+/// Dead-body routine length: Celeste.Freeze(0.05f) plus a 0.5s tween
+/// (references/Celeste.exe.cs.d/Celeste/PlayerDeadBody.cs).
+const DEATH_DURATION: f32 = 0.55;
+/// Respawn ease length: vanilla 0.6s respawnTween
+/// (references/Celeste.exe.cs.d/Celeste/Player.cs:6142).
+const RESPAWN_DURATION: f32 = 0.6;
 
 impl Player {
     /// Spawn the player at `pos` (world coordinates, hitbox top-left).
@@ -587,6 +628,13 @@ impl Player {
             climb_hop_solid: false,
             hop_wait_x: 0,
             hop_wait_x_speed: Fx::zero(),
+            phase: PlayerPhase::Alive,
+            death_timer: 0.0,
+            death_direction: 0,
+            dead_offset: Vec2::ZERO,
+            dead_scale: [1.0, 1.0],
+            death_started: false,
+            respawn_at: None,
         }
     }
 
@@ -648,11 +696,28 @@ impl Player {
         // player always sees a clock that already includes this tick
         // (references/Celeste.exe.cs.d/Monocle/Scene.cs:67).
         self.scene_time += Fx::from_bits(Fx::DT_ONE_SIXTIETH);
+        // A dead/respawning player is removed from the scene in vanilla, so only the
+        // dead-body / respawn ease runs here.
+        if self.phase != PlayerPhase::Alive {
+            self.advance_death();
+            return;
+        }
         self.update_head(input, rooms);
         match self.state {
             1 => self.climb_update(input, rooms),
             2 => self.dash_update(input, rooms),
             _ => self.normal_update(input, rooms),
+        }
+        // Fall death (vanilla Player.Update: if (Top > level.Bounds.Bottom) ... Die,
+        // references/Celeste.exe.cs.d/Celeste/Player.cs:6230-6255). Vanilla checks it during
+        // the vertical move, before `EnforceBounds` clamps the player back, so it must run
+        // before `clamp_to_world` here too; the check runs while airborne and not climbing.
+        if self.phase == PlayerPhase::Alive && !self.on_ground && self.state != 1 {
+            if let Some(bottom) = level_bottom(rooms) {
+                if self.pos.y > bottom {
+                    self.die(0);
+                }
+            }
         }
         self.clamp_to_world(rooms);
         self.update_hair_color();
@@ -2799,6 +2864,135 @@ impl Player {
         }
     }
 
+    /// Player.Die (references/Celeste.exe.cs.d/Celeste/Player.cs:2862-2915).
+    ///
+    /// direction is the dead-body bounce (PlayerDeadBody); 0 means a straight drop.
+    /// Returns whether this call actually started a death, so the caller can count it
+    /// exactly once (vanilla guards with if (!Dead && ...)).
+    pub fn die(&mut self, direction: i32) -> bool {
+        if self.phase != PlayerPhase::Alive {
+            return false;
+        }
+        self.phase = PlayerPhase::Dying;
+        self.death_timer = 0.0;
+        self.death_direction = direction;
+        self.dead_offset = Vec2::ZERO;
+        self.dead_scale = [1.5, 1.5];
+        self.vel = Vec2::ZERO;
+        self.state = 0;
+        // level.Shake() + Input.Rumble(Light, Medium) on death
+        // (references/Celeste.exe.cs.d/Celeste/Player.cs:2905-2909).
+        self.shake_request = Some((Vec2::ZERO, Fx::from_ratio(3, 10)));
+        self.death_started = true;
+        true
+    }
+
+    /// Begin the respawn ease from at (the hitbox bottom centre, vanilla
+    /// Session.RespawnPoint semantics), leaving the body sliding in from the death
+    /// spot (references/Celeste.exe.cs.d/Celeste/Player.cs:6136-6170).
+    pub fn respawn(&mut self, at: Vec2) {
+        let top_left = at - Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H);
+        // deadOffset = from: the offset the body still has to travel.
+        self.dead_offset = self.pos + Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H) - at;
+        self.pos = top_left;
+        self.prev_pos = top_left;
+        self.vel = Vec2::ZERO;
+        self.on_ground = false;
+        self.state = 0;
+        self.phase = PlayerPhase::Respawning;
+        self.death_timer = 0.0;
+        self.dead_scale = [1.5, 0.5];
+    }
+
+    /// Queue the respawn anchor for the death that is already running
+    /// (vanilla reads `Session.RespawnPoint` at the moment the dead body ends).
+    pub fn begin_respawn(&mut self, at: Vec2) {
+        self.respawn_at = Some(at);
+    }
+
+    /// Whether [`Player::die`] started a death on the previous call, cleared on read.
+    /// The service uses it to register `session.Deaths++` exactly once.
+    pub fn take_death_start(&mut self) -> bool {
+        let started = self.death_started;
+        self.death_started = false;
+        started
+    }
+
+    /// The current phase, for the service and the debug overlay.
+    pub fn phase(&self) -> PlayerPhase {
+        self.phase
+    }
+
+    /// Whether the player is mid-death or mid-respawn.
+    pub fn is_dead(&self) -> bool {
+        self.phase != PlayerPhase::Alive
+    }
+
+    /// Visual offset applied while dying or respawning (world pixels).
+    pub fn render_offset(&self) -> Vec2 {
+        self.dead_offset
+    }
+
+    /// Body scale while dying or respawning.
+    pub fn render_scale(&self) -> [f32; 2] {
+        self.dead_scale
+    }
+
+    /// Advance the dead-body / respawn ease one tick.
+    ///
+    /// Replaces the whole state machine while the player is not alive: Player.Update
+    /// removes the player from the scene and PlayerDeadBody runs on its own, so no
+    /// physics, collision or animation logic applies.
+    fn advance_death(&mut self) {
+        // The cap is per phase: the dead-body routine caps at `DEATH_DURATION`, the
+        // respawn ease at `RESPAWN_DURATION` (0.6s > 0.55s, so a single cap would stop
+        // the respawn ease from ever completing).
+        if self.phase == PlayerPhase::Dying {
+            self.death_timer =
+                (self.death_timer + releste_math::FIXED_DT.to_f32()).min(DEATH_DURATION);
+        } else {
+            self.death_timer =
+                (self.death_timer + releste_math::FIXED_DT.to_f32()).min(RESPAWN_DURATION);
+        }
+        if self.phase == PlayerPhase::Dying {
+            let progress = self.death_timer / DEATH_DURATION;
+            // PlayerDeadBody: the body slides bounce * 24 over the 0.5s CubeOut
+            // tween and settles from scale 1.5 back to 1.0
+            // (references/Celeste.exe.cs.d/Celeste/PlayerDeadBody.cs).
+            self.dead_offset = Vec2::new(
+                Fx::from_int(self.death_direction) * Fx::from_f32(24.0) * Fx::from_f32(progress),
+                Fx::zero(),
+            );
+            self.dead_scale = [1.5 - 0.5 * progress, 1.5 - 0.5 * progress];
+            if self.death_timer >= DEATH_DURATION {
+                // `PlayerDeadBody.DeathRoutine.End` hands over to `Level.Reload`, which
+                // places the new player at `Session.RespawnPoint`; the anchor is queued
+                // when the death starts and applied here.
+                if let Some(at) = self.respawn_at.take() {
+                    self.respawn(at);
+                } else {
+                    self.phase = PlayerPhase::Respawning;
+                    self.death_timer = 0.0;
+                }
+            }
+        } else {
+            let progress = self.death_timer / RESPAWN_DURATION;
+            // IntroRespawnBegin lerps deadOffset from the death spot to zero and
+            // eases introEase 1 -> 0 (references/Celeste.exe.cs.d/Celeste/Player.cs:6136-6170).
+            let keep = Fx::one() - Fx::from_f32(progress);
+            self.dead_offset = Vec2::new(self.dead_offset.x * keep, self.dead_offset.y * keep);
+            self.dead_scale = [1.5 - 0.5 * progress, 0.5 + 0.5 * progress];
+            if self.death_timer >= RESPAWN_DURATION {
+                self.phase = PlayerPhase::Alive;
+                self.dead_offset = Vec2::ZERO;
+                self.dead_scale = [1.0, 1.0];
+                self.state = 0;
+                self.vel = Vec2::ZERO;
+                self.on_ground = false;
+            }
+        }
+    }
+
     /// World-level fallback: clamp only when the center is not in **any** room.
     ///
     /// Previously it unconditionally clamped the player into the rectangle of the "room
@@ -2808,6 +3002,9 @@ impl Player {
     /// the world (a gap between rooms, a hot reload shrinking a room) is it caught by the
     /// **nearest** room, and it is never yanked to the spawn room.
     fn clamp_to_world(&mut self, rooms: &[Room]) {
+        if self.phase != PlayerPhase::Alive {
+            return;
+        }
         if room_containing(rooms, self.pos).is_some() {
             return;
         }
@@ -2834,6 +3031,16 @@ impl Player {
             self.on_ground = true;
         }
     }
+}
+
+/// The bottom edge of the whole level (vanilla level.Bounds.Bottom), the union of the
+/// room bounds (references/Celeste.exe.cs.d/Celeste/Player.cs:6230). An empty level has
+/// no floor to fall out of, so it reports `None`.
+fn level_bottom(rooms: &[Room]) -> Option<Fx> {
+    rooms
+        .iter()
+        .map(|r| Fx::from_f32(r.bounds.y + r.bounds.h))
+        .max()
 }
 
 /// Clamp one step to `+/-STEP`, without exceeding the remaining displacement.
@@ -2994,7 +3201,11 @@ mod tests {
     #[test]
     fn player_never_leaves_the_room() {
         let room = floor_room();
-        let mut p = Player::new(Vec2::from_f32s(400.0, 400.0));
+        // Start outside the room horizontally but at floor height: a player below the
+        // whole level now dies instead of being clamped back (see
+        // `falling_below_the_level_kills_the_player`), so the vertical case is covered
+        // there and this test exercises the horizontal clamp.
+        let mut p = Player::new(Vec2::from_f32s(400.0, 13.0));
         for _ in 0..60 {
             p.step(&Input::default(), std::slice::from_ref(&room));
         }
@@ -6256,5 +6467,121 @@ mod tests {
             tail.x < head.x - Fx::from_int(6),
             "the two-dash tail trails backwards, got {tail:?} vs head {head:?}"
         );
+    }
+    /// Player.Die starts the dead-body routine exactly once (vanilla guards with
+    /// if (!Dead && ...), references/Celeste.exe.cs.d/Celeste/Player.cs:2862-2915).
+    #[test]
+    fn die_starts_the_dead_body_once() {
+        let room = floor_room();
+        let mut p = settled(&room, 4.0);
+        assert!(!p.is_dead(), "fresh player is alive");
+        assert!(p.die(0), "the first Die starts the death");
+        assert_eq!(p.phase(), PlayerPhase::Dying);
+        assert!(p.is_dead());
+        // The second call is a no-op and must not re-arm the routine.
+        assert!(!p.die(1), "Die is guarded by the dead flag");
+        assert_eq!(p.death_direction, 0, "the direction is unchanged");
+        // level.Shake() on death: a shake request is queued for the service.
+        assert!(p.take_shake_request().is_some(), "death requests a shake");
+        assert_eq!(p.vel, Vec2::ZERO, "Dead.Speed = Vector2.Zero");
+    }
+
+    /// The dead body slides bounce * 24 over the 0.5s tween, settles from scale 1.5
+    /// back to 1.0, then hands over to the respawn ease
+    /// (references/Celeste.exe.cs.d/Celeste/PlayerDeadBody.cs).
+    #[test]
+    fn dead_body_slides_then_hands_over_to_the_respawn_ease() {
+        let room = floor_room();
+        let mut p = settled(&room, 4.0);
+        p.die(1);
+        for _ in 0..4 {
+            p.step(&Input::default(), std::slice::from_ref(&room));
+        }
+        // 4 ticks at 1/60: progress ~0.12 of the 0.55s routine.
+        assert_eq!(p.phase(), PlayerPhase::Dying);
+        assert!(
+            p.render_offset().x > Fx::zero(),
+            "the body slides along the bounce"
+        );
+        assert!(p.render_scale()[0] > 1.0, "the body is still stretched");
+        // Run the rest of the death routine: 0.55s = 33 ticks, a few extra for float.
+        for _ in 0..40 {
+            p.step(&Input::default(), std::slice::from_ref(&room));
+        }
+        assert_eq!(
+            p.phase(),
+            PlayerPhase::Respawning,
+            "the death routine hands over to the respawn ease"
+        );
+        // 0.6s = 36 ticks, a few extra.
+        for _ in 0..40 {
+            p.step(&Input::default(), std::slice::from_ref(&room));
+        }
+        assert_eq!(p.phase(), PlayerPhase::Alive, "the ease completes");
+        assert_eq!(p.render_offset(), Vec2::ZERO, "deadOffset is zero");
+        assert_eq!(p.render_scale(), [1.0, 1.0], "the body is back to scale 1");
+        assert_eq!(p.state, 0, "StateMachine.State resets to 0");
+    }
+
+    /// IntroRespawnBegin moves the hitbox to the respawn point and leaves the body
+    /// sliding in from the death spot (references/Celeste.exe.cs.d/Celeste/Player.cs:6136-6170).
+    #[test]
+    fn respawn_teleports_and_eases_the_body_in() {
+        let room = floor_room();
+        let mut p = settled(&room, 40.0);
+        let death_pos = p.pos;
+        p.respawn(Vec2::from_f32s(8.0, 32.0));
+        // The hitbox top-left is the bottom-centre anchor minus (W/2, H).
+        assert_eq!(
+            p.pos.x.to_f32(),
+            8.0 - PLAYER_W * 0.5,
+            "the hitbox is centred on the anchor"
+        );
+        assert_eq!(
+            p.pos.y.to_f32(),
+            32.0 - PLAYER_H,
+            "the hitbox stands on the anchor"
+        );
+        assert_eq!(p.phase(), PlayerPhase::Respawning);
+        assert_eq!(
+            p.render_offset(),
+            death_pos + Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H) - Vec2::from_f32s(8.0, 32.0),
+            "deadOffset is the distance still to travel"
+        );
+        assert_eq!(p.render_scale(), [1.5, 0.5], "the respawn squish");
+        for _ in 0..40 {
+            p.step(&Input::default(), std::slice::from_ref(&room));
+        }
+        assert_eq!(p.phase(), PlayerPhase::Alive);
+        assert_eq!(p.render_offset(), Vec2::ZERO);
+    }
+
+    /// Falling below the level bottom while airborne kills the player
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:6230-6255).
+    #[test]
+    fn falling_below_the_level_kills_the_player() {
+        let room = floor_room();
+        let mut p = Player::new(Vec2::from_f32s(8.0, 200.0));
+        assert!(!p.on_ground);
+        p.step(&Input::default(), std::slice::from_ref(&room));
+        assert!(p.is_dead(), "falling out of the level triggers Die");
+        assert_eq!(p.phase(), PlayerPhase::Dying);
+        // A dead player is not clamped back into the world.
+        let before = p.pos;
+        p.step(&Input::default(), std::slice::from_ref(&room));
+        assert_eq!(p.pos, before, "the dead body is not clamped");
+    }
+
+    /// A player standing on the floor does not fall-die: the check only runs while
+    /// airborne (references/Celeste.exe.cs.d/Celeste/Player.cs:6230).
+    #[test]
+    fn grounded_player_does_not_fall_die() {
+        let room = floor_room();
+        let mut p = Player::new(Vec2::from_f32s(8.0, 13.0));
+        for _ in 0..20 {
+            p.step(&Input::default(), std::slice::from_ref(&room));
+        }
+        assert!(p.on_ground);
+        assert!(!p.is_dead());
     }
 }
