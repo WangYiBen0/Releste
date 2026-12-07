@@ -117,6 +117,39 @@ once per kind.
 
 ---
 
+## Plugins
+
+Short answer to "which systems are not implemented as plugins": every system that
+currently ships a behaviour. The plugin host can load a shared library, but the game
+only calls `PluginHost::tick` and counts what is loaded (`crates/game/src/service.rs:1800`,
+`:811`); no simulation, renderer, map loader, menu or console step resolves through it.
+
+### What a plugin can actually do today
+
+| Capability (`crates/plugin-host/src/abi.rs`) | Works? | Notes |
+|---|---|---|
+| `HostApi.log` | yes | The `plugins-src/clock` sample prints once per second of game time. |
+| `provide_service` / `revoke_service` | registry only | Services land in `Registry`, but nothing in the game injects them. |
+| `register_entity_kind` | registry only | `Registry::entity_kind` is never consulted by `Session::push_entities`, so a plugin kind cannot spawn from a `.map`. |
+| `tick(frame)` | yes | Called from `GameService::update`. |
+| `unload` + fiber/scope preemption | host-supported | No gameplay consumer observes an epoch change yet. |
+| Entity schemas, editor panels, render hooks, audio hooks | **no** | No ABI exists; a plugin cannot draw, mix, or read input. |
+
+### What is hardwired instead
+
+`player`, `camera`, `session` (map, rooms, tile grid, triggers, entity spawn),
+`crates/render`, `crates/audio`, `crates/game/src/ui` (pause menu, text menu),
+`crates/game/src/console`, and `crates/game/src/lighting` are all compiled into the
+binary and called directly. Turning any of them into a plugin is a refactor of the
+call graph first and an ABI second; registering a name is not enough.
+
+The one plugin-shaped system that already exists is the FMOD audio backend
+(`docs/audio-de-fmod.md`), but it is loaded by `crates/audio` with `libloading`
+rather than by `plugin-host`, so it shares neither the ABI nor the registry.
+
+---
+
+
 ## How to keep this honest
 
 When you implement part of something, update the row in the same commit. When you
