@@ -38,3 +38,8 @@ smooth_motion = false
 # only, and the shake also ends 1.5x faster) or "off". The 2px roll of "full" is
 # much more noticeable on a high-DPI window than on the original canvas.
 screen_shake = "full"
+
+# The Invincible assist: the player cannot die and bounces at the level bottom
+# instead of falling out of it (vanilla `SaveData.Instance.Assists.Invincible`,
+# references/Celeste.exe.cs.d/Celeste/Assists.cs:18). Vanilla ships it off.
+invincible = false

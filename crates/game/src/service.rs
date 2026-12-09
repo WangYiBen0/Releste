@@ -271,6 +271,14 @@ pub struct GameService {
     /// How hard the screen shakes (vanilla `Settings.Instance.ScreenShake`); see
     /// [`crate::settings::ScreenShake`] and [`crate::shake::Shake::amount`].
     pub screen_shake: crate::settings::ScreenShake,
+    /// The Invincible assist (vanilla `SaveData.Instance.Assists.Invincible`).
+    ///
+    /// Vanilla blocks `Player.Die` while the assist is on
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:2865-2866) and bounces the player at the
+    /// level bottom instead of killing them
+    /// (references/Celeste.exe.cs.d/Celeste/Level.cs:2808-2812). The service owns the flag and
+    /// pushes it into the player every tick.
+    pub invincible: bool,
     /// `Level.CameraOffset` in px, **latched** after a `cameraOffsetTrigger` `OnEnter`
     /// (`references/Celeste.exe.cs.d/Celeste/CameraOffsetTrigger.cs:17-20`). `None` means the value from the
     /// room's own `cameraOffsetX/Y` (`references/Celeste.exe.cs.d/Celeste/Level.cs:437-439`, applied at load).
@@ -356,6 +364,7 @@ impl GameService {
             particles: crate::particles::ParticleSystem::new(),
             smooth_motion: false,
             screen_shake: crate::settings::ScreenShake::Full,
+            invincible: false,
             // The load assigns `Level.CameraOffset` from the room
             // (`references/Celeste.exe.cs.d/Celeste/Level.cs:437-439`); no trigger has fired yet.
             camera_offset: None,
@@ -1272,7 +1281,17 @@ impl GameService {
                 vertical_speed: self.player.vel.y,
                 dashes: self.player.dashes,
             };
+            // The service owns the Invincible assist flag (vanilla
+            // `SaveData.Instance.Assists.Invincible`); the player only reads it.
+            self.player.invincible = self.invincible;
             self.player.update(&self.input, &self.session);
+            // Vanilla plays a sound when the assist bounces the player at the level bottom
+            // (`player.Play("event:/game/general/assist_screenbottom");`,
+            // references/Celeste.exe.cs.d/Celeste/Level.cs:2810). The player cannot reach the
+            // audio stack directly, so it queues the request and the service drains it.
+            if self.player.take_assist_bounce_request() {
+                self.play_sfx("event:/game/general/assist_screenbottom");
+            }
             // `Player.Die` guards with `if (!Dead && ...)`, so each death is registered
             // exactly once; vanilla increments `session.Deaths` inside that guard
             // (references/Celeste.exe.cs.d/Celeste/Player.cs:2862-2915).

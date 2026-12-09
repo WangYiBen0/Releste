@@ -38,11 +38,21 @@ impl PauseMenu {
     /// a chapter loader; this engine has none of those, so they are present but disabled
     /// rather than silently missing.
     pub fn new() -> Self {
+        Self::with_invincible(false)
+    }
+
+    /// The pause menu, with the current state of the Invincible assist.
+    ///
+    /// The assist is an on/off row whose value has to be shown, so the menu needs to know
+    /// whether it is on. Vanilla keeps it in the save data
+    /// (`references/Celeste.exe.cs.d/Celeste/Assists.cs:18`) and shows it in the assist
+    /// menu (`references/Celeste.exe.cs.d/Celeste/Level.cs:2463-2466`).
+    pub fn with_invincible(invincible: bool) -> Self {
         let mut menu = Menu::new();
         menu.add(Item::header("pause"));
         menu.add(Item::button("resume", Some(Action::Resume)));
         menu.add(Item::button("retry", None).disabled());
-        menu.add(Item::sub_menu("options", options_menu()));
+        menu.add(Item::sub_menu("options", options_menu(invincible)));
         menu.add(Item::button("save and quit", None).disabled());
         menu.add(Item::sub_header("", true));
         menu.add(Item::button("restart area", None).disabled());
@@ -118,7 +128,7 @@ impl PauseMenu {
 /// smooth-motion switch. The rest (rumble, grab mode, crouch-dash mode, key config,
 /// fullscreen, window scale, vsync, disable flashes, viewport, music/sfx volume, speedrun
 /// clock) are kept in vanilla's order but disabled.
-fn options_menu() -> Menu {
+fn options_menu(invincible: bool) -> Menu {
     let mut menu = Menu::new();
     menu.add(Item::header("options"));
     menu.add(Item::sub_header("controls", false));
@@ -184,6 +194,18 @@ fn options_menu() -> Menu {
         .disabled(),
     );
     menu.add(Item::sub_header("gameplay", false));
+    // The Invincible assist. Vanilla puts this row in the assist menu
+    // (`references/Celeste.exe.cs.d/Celeste/Level.cs:2463-2466`) and labels it
+    // "invincibility" (`references/Celeste/Content/Dialog/english.txt:407`); this engine has
+    // no separate assist menu, so the row sits in the gameplay section instead.
+    menu.add(
+        Item::option(
+            "invincibility",
+            vec!["off".into(), "on".into()],
+            usize::from(invincible),
+        )
+        .with_action(Action::SetInvincible(invincible)),
+    );
     menu.add(
         Item::option(
             "speedrun clock",

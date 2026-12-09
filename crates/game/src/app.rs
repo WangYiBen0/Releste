@@ -230,6 +230,7 @@ impl GameApp {
         service.debug_open = self.debug_overlay_at_boot;
         service.smooth_motion = self.settings.smooth_motion;
         service.screen_shake = self.settings.screen_shake;
+        service.invincible = self.settings.invincible;
         self.kernel = Some(Kernel::new().with(service));
         self.gpu = Some(gpu);
         self.window = Some(window);
@@ -432,7 +433,16 @@ impl GameApp {
             debug!("not pausing: a room transition is running");
             return;
         }
-        self.ui.push(Box::new(crate::ui::pause::PauseMenu::new()));
+        let invincible = self
+            .kernel
+            .as_ref()
+            .and_then(|k| k.resolve::<GameService>())
+            .map(|service| service.invincible)
+            .unwrap_or(self.settings.invincible);
+        self.ui
+            .push(Box::new(crate::ui::pause::PauseMenu::with_invincible(
+                invincible,
+            )));
         self.keys = Input::default();
         self.set_paused(true);
     }
@@ -510,6 +520,9 @@ impl GameApp {
             Some(crate::ui::textmenu::Action::SetSmoothMotion(on)) => {
                 self.set_smooth_motion(on);
             }
+            Some(crate::ui::textmenu::Action::SetInvincible(on)) => {
+                self.set_invincible(on);
+            }
             Some(crate::ui::textmenu::Action::Unsupported(what)) => {
                 warn!(what, "menu action is not implemented yet");
             }
@@ -545,6 +558,19 @@ impl GameApp {
             service.smooth_motion = on;
         }
         info!(on, "smooth motion changed");
+    }
+
+    /// Apply the Invincible assist.
+    ///
+    /// Vanilla keeps the flag in the save data (`SaveData.Instance.Assists.Invincible`,
+    /// `references/Celeste.exe.cs.d/Celeste/Assists.cs:18`) and blocks `Player.Die` while it
+    /// is on (`references/Celeste.exe.cs.d/Celeste/Player.cs:2865-2866`).
+    fn set_invincible(&mut self, on: bool) {
+        self.settings.invincible = on;
+        if let Some(service) = self.service_mut() {
+            service.invincible = on;
+        }
+        info!(on, "invincibility changed");
     }
 
     /// Apply the paused flag to the service.
@@ -922,11 +948,18 @@ impl GameApp {
                 "render: screen shake changed"
             );
         }
+        if settings.invincible != self.settings.invincible {
+            info!(
+                invincible = settings.invincible,
+                "render: invincibility changed"
+            );
+        }
         self.settings = settings;
         if let Some(kernel) = self.kernel.as_mut() {
             if let Some(service) = kernel.resolve_mut::<GameService>() {
                 service.smooth_motion = self.settings.smooth_motion;
                 service.screen_shake = self.settings.screen_shake;
+                service.invincible = self.settings.invincible;
             }
         }
         let wanted = resolve_skin(&self.settings.skin, self.skin_override.as_deref());

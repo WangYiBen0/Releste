@@ -84,8 +84,30 @@ pub enum Action {
     SetScreenShake(Shake),
     /// Set whether the game draws at fractional positions.
     SetSmoothMotion(bool),
+    /// Set the Invincible assist (vanilla `SaveData.Instance.Assists.Invincible`).
+    SetInvincible(bool),
     /// Nothing the engine can do yet; the row stays visible but does nothing.
     Unsupported(&'static str),
+}
+
+impl Action {
+    /// Rewrite the action with the value an option row just selected.
+    ///
+    /// Vanilla fires `Option<T>.OnValueChange` with the NEW value
+    /// (`references/Celeste.exe.cs.d/Celeste/TextMenu.cs:269-291`), so an on/off row has to
+    /// carry the value that was chosen instead of a fixed one. The index is the row's
+    /// current index into its value list.
+    pub fn with_option_index(self, index: usize) -> Self {
+        match self {
+            Action::SetInvincible(_) => Action::SetInvincible(index != 0),
+            Action::SetScreenShake(_) => Action::SetScreenShake(match index {
+                0 => Shake::Off,
+                1 => Shake::Half,
+                _ => Shake::Full,
+            }),
+            other => other,
+        }
+    }
 }
 
 /// The screen-shake amounts vanilla offers.
@@ -473,7 +495,7 @@ impl Menu {
                     }
                 }
                 Some(Outcome {
-                    action,
+                    action: action.map(|a| a.with_option_index(next)),
                     sfx: Some("event:/ui/main/button_toggle_on"),
                     opened: None,
                 })
@@ -525,7 +547,7 @@ impl Menu {
             }
         }
         Some(Outcome {
-            action,
+            action: action.map(|a| a.with_option_index(next)),
             sfx: Some(if direction > 0 {
                 "event:/ui/main/button_toggle_on"
             } else {

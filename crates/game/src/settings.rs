@@ -228,6 +228,14 @@ pub struct Settings {
     pub smooth_motion: bool,
     /// How hard the screen shakes (vanilla `Settings.ScreenShake`).
     pub screen_shake: ScreenShake,
+    /// The Invincible assist (vanilla `SaveData.Instance.Assists.Invincible`).
+    ///
+    /// Vanilla ships it off (`public bool Invincible;` in
+    /// `references/Celeste.exe.cs.d/Celeste/Assists.cs:18` and `Assists.Default` only sets
+    /// `GameSpeed`), so the default here is `false` too. While it is on the player cannot
+    /// die (`references/Celeste.exe.cs.d/Celeste/Player.cs:2865-2866`) and bounces at the level
+    /// bottom instead (`references/Celeste.exe.cs.d/Celeste/Level.cs:2808-2812`).
+    pub invincible: bool,
 }
 
 impl Settings {
@@ -237,6 +245,7 @@ impl Settings {
             skin: String::new(),
             smooth_motion: false,
             screen_shake: ScreenShake::Full,
+            invincible: false,
         }
     }
 
@@ -318,6 +327,11 @@ impl Settings {
                 self.screen_shake = amount;
             }
         }
+        // The Invincible assist is a plain bool, like the smooth-motion switch: a layer
+        // that names it wins, a layer that omits it keeps the value from below.
+        if let Some(invincible) = layer.render.invincible {
+            self.invincible = invincible;
+        }
     }
 
     /// Write these settings to `file`, creating the parent directory if needed.
@@ -385,7 +399,8 @@ impl Settings {
              # particles truncate theirs). `true` keeps the interpolated positions.\n\
              [render]\n\
              smooth_motion = {}\n\
-             screen_shake = \"{}\"\n",
+             screen_shake = \"{}\"\n\
+             invincible = {}\n",
             names(&self.keys.left),
             names(&self.keys.right),
             names(&self.keys.up),
@@ -400,6 +415,7 @@ impl Settings {
                 ScreenShake::Half => "half",
                 ScreenShake::Off => "off",
             },
+            self.invincible,
         )
     }
 }
@@ -510,6 +526,8 @@ impl ScreenShake {
 struct RenderToml {
     smooth_motion: Option<bool>,
     screen_shake: Option<String>,
+    /// The Invincible assist (vanilla `SaveData.Instance.Assists.Invincible`).
+    invincible: Option<bool>,
 }
 
 /// `"ArrowLeft"` / `"KeyC"` / `"Escape"` ... -> `KeyCode`.
@@ -731,6 +749,28 @@ mod tests {
         assert_eq!(below.keys.jump, vec![KeyCode::Space]);
     }
 
+    /// The Invincible assist is a plain bool in the [render] section: vanilla ships it
+    /// off (`references/Celeste.exe.cs.d/Celeste/Assists.cs:18`), a layer that names it wins,
+    /// and a layer that omits it keeps the value from below.
+    #[test]
+    fn invincible_is_opt_in_and_layers_cleanly() {
+        let root = tmp("invincible");
+        let file = root.join(CONFIG_FILE_NAME);
+        std::fs::create_dir_all(&root).unwrap();
+
+        assert!(!builtin().invincible, "vanilla ships the assist off");
+
+        std::fs::write(&file, "[render]\ninvincible = true\n").unwrap();
+        assert!(Settings::load(&file).invincible);
+
+        // A layer that does not mention [render] keeps the value from below.
+        let mut below = builtin().clone();
+        below.invincible = true;
+        std::fs::write(root.join("keys-only.toml"), "[keys]\njump = [\"Space\"]\n").unwrap();
+        below.merge_file(&root.join("keys-only.toml"));
+        assert!(below.invincible, "an absent key is not an override");
+    }
+
     /// Saving creates missing directories and round-trips through `load`.
     #[test]
     fn save_then_load_round_trips() {
@@ -749,6 +789,7 @@ mod tests {
             skin: "Foxeline".to_string(),
             smooth_motion: false,
             screen_shake: ScreenShake::Half,
+            invincible: true,
         };
         settings.save(&file).expect("save");
         assert_eq!(Settings::load(&file), settings);

@@ -462,6 +462,12 @@ pub struct Player {
     /// (`SceneAs<Level>().DirectionalShake(DashDir, 0.2f)`, references/Celeste.exe.cs.d/Celeste/Player.cs:4532), drained by the
     /// service into [`crate::shake::Shake`] (vanilla keeps the shake on the level).
     shake_request: Option<(Vec2, Fx)>,
+    /// Set when the Invincible assist bounced the player at the level bottom, so the
+    /// service can play the sound vanilla plays there
+    /// (`player.Play("event:/game/general/assist_screenbottom")`,
+    /// references/Celeste.exe.cs.d/Celeste/Level.cs:2810). The player has no audio
+    /// channel of its own here, so the request is drained by the service.
+    assist_bounce_request: bool,
     /// Animation state (vanilla `Sprite`: current animation id, frame, timer, playing).
     pub anim_id: String,
     pub anim_frame: usize,
@@ -522,6 +528,16 @@ pub struct Player {
     /// ends (vanilla `PlayerDeadBody.DeathRoutine.End` -> `Level.Reload`, which builds
     /// a new player at `Session.RespawnPoint`).
     respawn_at: Option<Vec2>,
+    /// The Invincible assist (vanilla `SaveData.Instance.Assists.Invincible`).
+    ///
+    /// Vanilla blocks `Player.Die` while the assist is on
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:2865-2866 `bool flag = !evenIfInvincible && SaveData.Instance.Assists.Invincible;`)
+    /// and makes the **entity** solids the player overlaps non-collidable. The tile grid is
+    /// excluded from that rule
+    /// (references/Celeste.exe.cs.d/Celeste/SolidTiles.cs:24 `EnableAssistModeChecks = false;`),
+    /// and this engine only has the tile grid, so the player still collides with the world
+    /// while the assist is on.
+    pub invincible: bool,
 }
 
 /// Fx version of `Math.Sign(before.X) == Math.Sign(speed.X)` (references/Celeste.exe.cs.d/Celeste/Player.cs:4519).
@@ -609,6 +625,7 @@ impl Player {
             scene_time: Fx::zero(),
             dust: Vec::new(),
             shake_request: None,
+            assist_bounce_request: false,
             anim_id: String::new(),
             anim_frame: 0,
             anim_timer: 0.0,
@@ -635,6 +652,7 @@ impl Player {
             dead_scale: [1.0, 1.0],
             death_started: false,
             respawn_at: None,
+            invincible: false,
         }
     }
 
@@ -715,7 +733,18 @@ impl Player {
         if self.phase == PlayerPhase::Alive && !self.on_ground && self.state != 1 {
             if let Some(bottom) = level_bottom(rooms) {
                 if self.pos.y > bottom {
-                    self.die(0);
+                    if self.invincible {
+                        // Vanilla bounces an invincible player at the level bottom instead of
+                        // killing them: `else if (player.Top > (float)bounds.Bottom &&
+                        // SaveData.Instance.Assists.Invincible)` ->
+                        // `player.Play("event:/game/general/assist_screenbottom");` +
+                        // `player.Bounce(bounds.Bottom);`
+                        // (references/Celeste.exe.cs.d/Celeste/Level.cs:2808-2812).
+                        self.bounce(bottom);
+                        self.assist_bounce_request = true;
+                    } else {
+                        self.die(0);
+                    }
                 }
             }
         }
@@ -805,6 +834,11 @@ impl Player {
     /// [`crate::shake::Shake`]).
     pub(crate) fn take_shake_request(&mut self) -> Option<(Vec2, Fx)> {
         self.shake_request.take()
+    }
+
+    /// Take the pending "the assist bounced the player at the bottom" request, if any.
+    pub(crate) fn take_assist_bounce_request(&mut self) -> bool {
+        std::mem::take(&mut self.assist_bounce_request)
     }
 
     /// Queue a single `Dust.Burst` (vanilla `Dust.Burst(position, direction, count)`,
@@ -2870,7 +2904,12 @@ impl Player {
     /// Returns whether this call actually started a death, so the caller can count it
     /// exactly once (vanilla guards with if (!Dead && ...)).
     pub fn die(&mut self, direction: i32) -> bool {
-        if self.phase != PlayerPhase::Alive {
+        // Vanilla guards with
+        // `bool flag = !evenIfInvincible && SaveData.Instance.Assists.Invincible;`
+        // and then `if (!Dead && !flag && StateMachine.State != 18)`
+        // (references/Celeste.exe.cs.d/Celeste/Player.cs:2865-2866).
+        // This engine has no evenIfInvincible caller yet, so an invincible player never dies.
+        if self.phase != PlayerPhase::Alive || self.invincible {
             return false;
         }
         self.phase = PlayerPhase::Dying;
@@ -6583,5 +6622,39 @@ mod tests {
         }
         assert!(p.on_ground);
         assert!(!p.is_dead());
+    }
+
+    /// The Invincible assist blocks Die
+    /// (`bool flag = !evenIfInvincible && SaveData.Instance.Assists.Invincible;`
+    /// -> `if (!Dead && !flag && StateMachine.State != 18)`,
+    /// references/Celeste.exe.cs.d/Celeste/Player.cs:2865-2866).
+    #[test]
+    fn an_invincible_player_never_dies() {
+        let room = floor_room();
+        let mut p = settled(&room, 4.0);
+        p.invincible = true;
+        assert!(!p.die(0), "Die is refused while the assist is on");
+        assert!(!p.is_dead());
+        assert_eq!(p.phase(), PlayerPhase::Alive);
+        assert!(p.take_shake_request().is_none(), "no death, no shake");
+    }
+
+    /// The Invincible assist bounces the player at the level bottom instead of killing
+    /// them, and asks for the vanilla sound
+    /// (`player.Play("event:/game/general/assist_screenbottom");` +
+    /// `player.Bounce(bounds.Bottom);`, references/Celeste.exe.cs.d/Celeste/Level.cs:2808-2812).
+    #[test]
+    fn an_invincible_player_bounces_at_the_level_bottom() {
+        let room = floor_room();
+        let mut p = Player::new(Vec2::from_f32s(8.0, 200.0));
+        p.invincible = true;
+        p.step(&Input::default(), std::slice::from_ref(&room));
+        assert!(!p.is_dead(), "the assist keeps the player alive");
+        assert_eq!(p.phase(), PlayerPhase::Alive);
+        assert!(
+            p.take_assist_bounce_request(),
+            "the bounce asks the service for the vanilla sound"
+        );
+        assert!(p.vel.y < Fx::zero(), "the bounce pushes the player back up");
     }
 }
