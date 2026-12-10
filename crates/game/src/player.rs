@@ -1265,26 +1265,6 @@ impl Player {
         // Leader.TransferFollowers() (references/Celeste.exe.cs.d/Celeste/Player.cs:2297) - no leader follows are ported yet.
     }
 
-    /// Whether a world-coordinate point is inside a solid tile of any touched room
-    /// (Monocle `Scene.CollideCheck<Solid>(point)` point semantics; used by
-    /// `SlipCheck`).
-    fn solid_at(rooms: &[Room], x: Fx, y: Fx) -> bool {
-        let (cx, cy) = (cell(x), cell(y));
-        for room in rooms {
-            let (ox, oy) = (room.bounds.x.round() as i32, room.bounds.y.round() as i32);
-            let cols = (room.bounds.w.round() as i32).div_euclid(8);
-            let rows = (room.bounds.h.round() as i32).div_euclid(8);
-            let (gx0, gy0) = (ox.div_euclid(8), oy.div_euclid(8));
-            if cx < gx0 || cy < gy0 || cx >= gx0 + cols || cy >= gy0 + rows {
-                continue;
-            }
-            if Session::solid_cell(room, cx, cy) {
-                return true;
-            }
-        }
-        false
-    }
-
     /// Vanilla `CanUnDuck` (references/Celeste.exe.cs.d/Celeste/Player.cs:1030-1044): standing up must be collision-free for the
     /// **normal** hitbox -- the getter swaps `Collider = normalHitbox` around the check,
     /// which is exactly what stops Madeline from standing under a 1-tile gap.
@@ -1309,10 +1289,14 @@ impl Player {
         !self.hits_duck(rooms, x, self.pos.y)
     }
 
-    /// Vanilla `SlipCheck(addY)` (references/Celeste.exe.cs.d/Celeste/Player.cs:4144-4156): no solid 4px below the facing-side
-    /// top corner of the hitbox and none 4px above it -> the wall has ended.
+    /// Vanilla `SlipCheck(addY)` (references/Celeste.exe.cs.d/Celeste/Player.cs:4153-4161): the probe is the facing-side
+    /// **top corner** of the hitbox plus `UnitY * (4 + addY)` -- `TopLeft - UnitX` when facing left, `TopRight` when
+    /// facing right. `Scene.CollideCheck<Solid>(vector)` places the **full hitbox** with its bottom-center at that point
+    /// (`references/Celeste.exe.cs.d/Monocle/Collide.cs:28-34`), so the hitbox top-left is `vector - (PLAYER_W/2, PLAYER_H)`.
+    /// No solid there, and none 4px above it, -> the wall has ended (ClimbHop / slip descent).
     fn slip_check(&self, rooms: &[Room], add_y: Fx) -> bool {
-        let top = self.pos.y + Fx::from_int(self.box_dims().2 - PLAYER_H_PX);
+        // `self.pos` is the hitbox top-left, so `TopLeft`/`TopRight` both sit at `self.pos.y`.
+        let top = self.pos.y;
         let (px, py) = if self.facing > 0 {
             (
                 self.pos.x + Fx::from_int(PLAYER_W_PX),
@@ -1321,8 +1305,12 @@ impl Player {
         } else {
             (self.pos.x - Fx::one(), top + Fx::from_int(4) + add_y)
         };
-        if !Self::solid_at(rooms, px, py) {
-            return !Self::solid_at(rooms, px, py - Fx::from_int(4) + add_y);
+        // The full hitbox whose bottom-center is `(px, py)` has its top-left at
+        // `(px - PLAYER_W/2, py - PLAYER_H)`; the second probe is 4px higher (`UnitY * (-4 + addY)`).
+        let ox = Fx::from_int(PLAYER_W_PX / 2);
+        let oy = Fx::from_int(PLAYER_H_PX);
+        if !self.hits(rooms, px - ox, py - oy) {
+            return !self.hits(rooms, px - ox, py - oy - Fx::from_int(4) + add_y);
         }
         false
     }
@@ -6448,6 +6436,57 @@ mod tests {
         assert_eq!(
             q.vel.x, CLIMB_HOP_X,
             "an open ledge hops at 100 px/s at once"
+        );
+    }
+
+    /// `SlipCheck` judges the wall top at the hitbox **top** corner, not its bottom:
+    /// the probe is a full-hitbox collide 4px below the facing-side top corner and
+    /// again at the corner (`references/Celeste.exe.cs.d/Celeste/Player.cs:4153-4161`,
+    /// `references/Celeste.exe.cs.d/Monocle/Collide.cs:28-34`). A player whose head is
+    /// still below the wall top must NOT report the wall as ended.
+    #[test]
+    fn slip_check_probes_the_hitbox_top_corner() {
+        // Wall band: cell 8 (x 64..72), rows 4..7 (y 32..64) -- it ends at y = 32.
+        let mut room = wall_room(false);
+        for y in 4..8 {
+            room.tiles.set(8, y, 1);
+        }
+        let rooms = std::slice::from_ref(&room);
+
+        // Right-facing, flush against the wall (hitbox right edge at x = 64). Head
+        // 6px below the wall top (pos.y = 38) -> the wall is still there.
+        let mut against = Player::new(Vec2::from_f32s(56.0, 38.0));
+        against.facing = 1;
+        assert!(
+            !against.slip_check(rooms, Fx::zero()),
+            "the hitbox still overlaps the wall below the top"
+        );
+
+        // Head 4px above the wall top (pos.y = 28) -> the wall has ended.
+        let mut cleared = Player::new(Vec2::from_f32s(56.0, 28.0));
+        cleared.facing = 1;
+        assert!(
+            cleared.slip_check(rooms, Fx::zero()),
+            "4px above the wall top the probe clears it"
+        );
+
+        // Left-facing mirror: wall at cell 7 (x 56..64), hitbox left edge at x = 64.
+        let mut left_room = wall_room(false);
+        for y in 4..8 {
+            left_room.tiles.set(7, y, 1);
+        }
+        let left_rooms = std::slice::from_ref(&left_room);
+        let mut against_left = Player::new(Vec2::from_f32s(64.0, 38.0));
+        against_left.facing = -1;
+        assert!(
+            !against_left.slip_check(left_rooms, Fx::zero()),
+            "left-facing: the wall is still there"
+        );
+        let mut cleared_left = Player::new(Vec2::from_f32s(64.0, 28.0));
+        cleared_left.facing = -1;
+        assert!(
+            cleared_left.slip_check(left_rooms, Fx::zero()),
+            "left-facing: the wall has ended"
         );
     }
 
