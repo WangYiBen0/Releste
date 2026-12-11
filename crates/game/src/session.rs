@@ -2358,34 +2358,30 @@ pub(crate) fn room_containing(rooms: &[Room], pos: Vec2) -> Option<&Room> {
     rooms.iter().find(|r| r.bounds.to_rect().contains(centre))
 }
 
-/// The room nearest to `point` (Euclidean distance from a point to a rectangle, 0 when
-/// inside the rectangle).
+/// The room's spawn point: the nearest `<player>` entity to `from`, as a world
+/// position, or `None` when the room declares no `<player>`.
 ///
-/// For the world-level fallback: when the center drops out of every room, clamp the
-/// player back into the **nearest** room rather than the spawn room -- otherwise a fall
-/// at the far end of the map would teleport back to the spawn point.
-pub(crate) fn nearest_room(rooms: &[Room], point: Vec2) -> &Room {
-    let mut best = 0;
-    let mut best_d: Option<i64> = None;
-    for (i, room) in rooms.iter().enumerate() {
-        let r = room.bounds.to_rect();
-        let dx = (r.min.x - point.x)
-            .max(point.x - r.max.x)
-            .max(releste_math::Fx::zero());
-        let dy = (r.min.y - point.y)
-            .max(point.y - r.max.y)
-            .max(releste_math::Fx::zero());
-        let d = Vec2::new(dx, dy).distance_sq(Vec2::ZERO);
-        let closer = match best_d {
-            Some(bd) => d < bd,
-            None => true,
-        };
-        if closer {
-            best_d = Some(d);
-            best = i;
+/// Vanilla `Level.GetSpawnPoint` -> `Session.GetSpawnPoint` -> `LevelData.Spawns.ClosestTo(from)`
+/// (`references/Celeste.exe.cs.d/Celeste/Level.cs:1650-1653`,
+/// `references/Celeste.exe.cs.d/Celeste/Session.cs:256-259`). `Spawns` is every
+/// `<player>` child of the room as world coordinates
+/// (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:230`), and `ClosestTo` keeps the
+/// first winner of a strict `<` distance-squared scan
+/// (`references/Celeste.exe.cs.d/Celeste/Monocle/Calc.cs:430-444`), so ties resolve to
+/// the entity that appears first in the room.
+pub(crate) fn room_spawn(room: &Room, from: Vec2) -> Option<Vec2> {
+    let mut best: Option<(Vec2, i64)> = None;
+    for e in &room.entities {
+        if e.kind != "player" {
+            continue;
+        }
+        let p = Vec2::from_f32s(room.bounds.x + e.x, room.bounds.y + e.y);
+        let d = p.distance_sq(from);
+        if best.map(|(_, bd)| d < bd).unwrap_or(true) {
+            best = Some((p, d));
         }
     }
-    &rooms[best]
+    best.map(|(p, _)| p)
 }
 
 /// Draw one tile layer: each tile looks up its tileset definition by its own tile id,
@@ -3202,21 +3198,10 @@ fn vanilla_start(doc: &MapDocument) -> (Vec2, String) {
 
     // Spawns.ClosestTo((Bounds.Left, Bounds.Bottom)): the spawn point is the player
     // entity nearest the room's bottom-left corner (the converter lowers .bin Spawns to
-    // player entities).
+    // player entities, references/Celeste.exe.cs.d/Celeste/Level.cs:1650-1653).
     let corner = Vec2::from_f32s(room.bounds.x, room.bounds.y + room.bounds.h);
-    let mut best: Option<(Vec2, i64)> = None;
-    for e in &room.entities {
-        if e.kind != "player" {
-            continue;
-        }
-        let p = Vec2::from_f32s(room.bounds.x + e.x, room.bounds.y + e.y);
-        let d = p.distance_sq(corner);
-        if best.map(|(_, bd)| d < bd).unwrap_or(true) {
-            best = Some((p, d));
-        }
-    }
-    match best {
-        Some((p, _)) => (p, room.name.clone()),
+    match room_spawn(room, corner) {
+        Some(spawn) => (spawn, room.name.clone()),
         None => {
             warn!(
                 room = %room.name,

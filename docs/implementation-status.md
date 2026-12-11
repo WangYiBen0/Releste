@@ -63,15 +63,20 @@ once per kind.
 |---|---|---|
 | `eventTrigger` | log only | No cutscene host yet, so the event name is recorded and
   logged; nothing plays. |
-| `changeRespawnTrigger` | **yes** | Actually moves the respawn point. |
+| `changeRespawnTrigger` | **yes** | Actually moves the respawn point, snapped to the
+  nearest room spawn like vanilla `ChangeRespawnTrigger.Added`. |
+| `respawnTargetTrigger` | **yes** (transition only) | Classified as `TriggerKind::RespawnTarget`,
+  which is inert on overlap (vanilla `RespawnTargetTrigger` has no `OnEnter`,
+  `references/Celeste.exe.cs.d/Celeste/RespawnTargetTrigger.cs:1-18`); its target is consumed
+  when a transition ends, where it becomes the `Session.RespawnPoint`. |
 | `musicTrigger` | log only | No music runtime wired to it. |
 | `altMusicTrigger` | log only | Same. |
 | `windTrigger` | log only | `Level.Wind` is not modelled, so the pattern is recorded
   but not applied. |
-| all other 14 kinds | **warn** | `bloomFadeTrigger`, `lightFadeTrigger`,
+| all other 13 kinds | **warn** | `bloomFadeTrigger`, `lightFadeTrigger`,
   `musicFadeTrigger`, `ambienceParamTrigger`, `checkpointBlockerTrigger`,
   `creditsTrigger`, `interactTrigger`, `lookoutBlocker`, `minitextboxTrigger`,
-  `noRefillTrigger`, `oshiroTrigger`, `respawnTargetTrigger`, `stopBoostTrigger`,
+  `noRefillTrigger`, `oshiroTrigger`, `stopBoostTrigger`,
   `windAttackTrigger`. Data is inert but no longer silent. |
 
 ---
@@ -108,7 +113,7 @@ once per kind.
 
 | System | Status | Notes |
 |---|---|---|
-| Death and respawn | partial | Fall death, the dead-body slide and the respawn ease to the respawn point are implemented (`Player::die`/`Player::respawn`, `crates/game/src/player.rs`), and the service counts deaths in the session. Death is triggered only by falling out of the level; death from other causes, and the Invincible assist (`Assists.cs`) are not. |
+| Death and respawn | partial | `Die`, the dead-body slide and the respawn ease to the respawn point are implemented (`Player::die`/`Player::respawn`, `crates/game/src/player.rs`), and the service counts deaths in the session. Death is triggered by the vanilla room-bounds fall-out branch (`Level.EnforceBounds`, `references/Celeste.exe.cs.d/Celeste/Level.cs:2808-2816`), the Invincible assist bounces at the room bottom, the respawn point is tracked on `changeRespawnTrigger` and on transition end, and `DeathsInCurrentLevel` resets on a room transition. Missing: the other `Die` callers, `PlayerDeadBody`'s screen wipe and `Level.Reload` (`references/Celeste.exe.cs.d/Celeste/Level.cs:1400-1434`), and the chapter/area lifecycle. |
 | `Level.Wind` | **no** | Wind zones and their drift are inert. |
 | Flags / session flags | **no** | Nothing gates on flags yet. |
 | `objtiles` layer | **no** | Not in the map format, so not drawn. |

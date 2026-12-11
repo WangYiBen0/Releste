@@ -292,7 +292,13 @@ pub struct GameService {
     /// Trigger indices already fired in this room, so `OnEnter` runs once per overlap
     /// (`references/Celeste.exe.cs.d/Celeste/Trigger.cs:100-130`).
     triggers_fired: Vec<usize>,
-    /// Respawn point override set by `changeRespawnTrigger` (vanilla `Session.RespawnPoint`).
+    /// The player's respawn anchor (vanilla `Session.RespawnPoint`): the spawn point of the
+    /// room the player enters, moved by `changeRespawnTrigger`
+    /// (`references/Celeste.exe.cs.d/Celeste/ChangeRespawnTrigger.cs:30-44`) and by a
+    /// `respawnTargetTrigger` the player overlaps when a transition ends
+    /// (`references/Celeste.exe.cs.d/Celeste/Level.cs:1624-1625`). `Player::die` is given it
+    /// through `Player::begin_respawn`, so a death eases the body in to it
+    /// (`references/Celeste.exe.cs.d/Celeste/Level.cs:1303-1315`).
     respawn_point: Option<Vec2>,
     /// Total deaths this session (vanilla `Session.Deaths`).
     pub deaths: u64,
@@ -317,6 +323,9 @@ impl GameService {
         let current_room = spawn_room.clone();
         // The initial camera placement is already clamped per vanilla (see `update_camera`).
         let anchor = player.pos + Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H);
+        // Captured before `session` is moved into the struct: the initial respawn anchor is the
+        // load-time spawn point (`references/Celeste.exe.cs.d/Celeste/Level.cs:1303-1315`).
+        let initial_spawn = session.spawn;
 
         let (session, static_draws, built_room) = match gpu {
             Some(gpu) => {
@@ -370,7 +379,10 @@ impl GameService {
             camera_offset: None,
             camera_offset_inside: Vec::new(),
             triggers_fired: Vec::new(),
-            respawn_point: None,
+            // `LoadLevel` assigns `Session.RespawnPoint` before the player is created
+            // (`references/Celeste.exe.cs.d/Celeste/Level.cs:1303-1315`); the load-time spawn
+            // point is exactly the anchor vanilla starts the session with.
+            respawn_point: Some(initial_spawn),
             deaths: 0,
             deaths_in_current_level: 0,
         }
@@ -516,6 +528,27 @@ impl GameService {
         let p_bottom = p_top + Fx::from_int(PLAYER_H_PX);
         // Strict AABB overlap (`references/Celeste.exe.cs.d/Monocle/Hitbox.cs:82-89`).
         p_left < right && p_right > left && p_top < bottom && p_bottom > top
+    }
+
+    /// The spawn point of `room` closest to `from`, or the room origin when the room declares
+    /// no `<player>` entity.
+    ///
+    /// Vanilla `Level.GetSpawnPoint` -> `Session.GetSpawnPoint` ->
+    /// `LevelData.Spawns.ClosestTo` (`references/Celeste.exe.cs.d/Celeste/Level.cs:1650-1653`,
+    /// `references/Celeste.exe.cs.d/Celeste/Session.cs:256-259`). `Spawns` is every `<player>`
+    /// child of the room as world coordinates
+    /// (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:230`) and `ClosestTo` keeps the first
+    /// winner of a strict `<` distance-squared scan
+    /// (`references/Celeste.exe.cs.d/Celeste/Monocle/Calc.cs:430-444`), which is what
+    /// `session::room_spawn` implements.
+    fn closest_spawn(room: &releste_map::Room, from: Vec2) -> Vec2 {
+        crate::session::room_spawn(room, from).unwrap_or_else(|| {
+            warn!(
+                room = %room.name,
+                "room has no spawn points; falling back to its origin"
+            );
+            room.origin()
+        })
     }
 
     /// A numeric trigger property (`EntityData.Float`, `references/Celeste.exe.cs.d/Celeste/EntityData.cs:60-78`).
@@ -743,6 +776,12 @@ impl GameService {
             if self.triggers_fired.contains(&index) {
                 continue;
             }
+            // `respawnTargetTrigger` is a plain `Entity` with no `OnEnter`
+            // (`references/Celeste.exe.cs.d/Celeste/RespawnTargetTrigger.cs:1-18`); it only
+            // matters when a transition ends, so it never fires on overlap.
+            if kind == crate::triggers::TriggerKind::RespawnTarget {
+                continue;
+            }
             self.triggers_fired.push(index);
             let target_of = |t: &releste_map::TriggerData| {
                 t.nodes.first().map(|&(nx, ny)| {
@@ -754,10 +793,16 @@ impl GameService {
             };
             match event {
                 crate::triggers::TriggerEvent::RespawnPoint { target } => {
-                    // `ChangeRespawnTrigger` moves the session's respawn point
-                    // (references/Celeste.exe.cs.d/Celeste/ChangeRespawnTrigger.cs:30-44).
+                    // `ChangeRespawnTrigger.Added` snaps `Target` to the nearest spawn
+                    // (`Target = SceneAs<Level>().GetSpawnPoint(Target)`,
+                    // `references/Celeste.exe.cs.d/Celeste/ChangeRespawnTrigger.cs:22-27`, which
+                    // resolves through `Level.GetSpawnPoint`,
+                    // `references/Celeste.exe.cs.d/Celeste/Level.cs:1650-1653`) and `OnEnter`
+                    // only moves the point when the target differs from the current one
+                    // (`references/Celeste.exe.cs.d/Celeste/ChangeRespawnTrigger.cs:30-44`).
                     // If a death is already running, the queued anchor is updated too, so
                     // the dead body eases in to the point the player just touched.
+                    let target = Self::closest_spawn(room, target);
                     self.respawn_point = Some(target);
                     self.player.begin_respawn(target);
                     info!(room = %room.name, x = target.x.to_f32(), y = target.y.to_f32(), "respawn point moved");
@@ -1285,13 +1330,6 @@ impl GameService {
             // `SaveData.Instance.Assists.Invincible`); the player only reads it.
             self.player.invincible = self.invincible;
             self.player.update(&self.input, &self.session);
-            // Vanilla plays a sound when the assist bounces the player at the level bottom
-            // (`player.Play("event:/game/general/assist_screenbottom");`,
-            // references/Celeste.exe.cs.d/Celeste/Level.cs:2810). The player cannot reach the
-            // audio stack directly, so it queues the request and the service drains it.
-            if self.player.take_assist_bounce_request() {
-                self.play_sfx("event:/game/general/assist_screenbottom");
-            }
             // `Player.Die` guards with `if (!Dead && ...)`, so each death is registered
             // exactly once; vanilla increments `session.Deaths` inside that guard
             // (references/Celeste.exe.cs.d/Celeste/Player.cs:2862-2915).
@@ -1522,6 +1560,15 @@ impl GameService {
         let p_bottom = (pos.y + Fx::from_int(PLAYER_H_PX)).to_f32();
         let center = self.player.pos + Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H * 0.5);
 
+        // Vanilla runs `EnforceBounds` only while the player is in control and alive
+        // (`if (InControl && !Dead && StateMachine.State != 9 && EnforceLevelBounds)`,
+        // `references/Celeste.exe.cs.d/Celeste/Player.cs:1914-1917`). The dead body is outside
+        // that guard, so the fall-out branch below must not re-fire while the death animation
+        // or the respawn ease is running.
+        if self.player.is_dead() {
+            return;
+        }
+
         // Vanilla `CameraLockMode == FinalBoss` and the carrying `TheoCrystal` cases
         // (`references/Celeste.exe.cs.d/Celeste/Level.cs:2729-2755`) need entity state this engine does not model yet;
         // the plain room-bounds branches below are the ones that apply.
@@ -1572,9 +1619,14 @@ impl GameService {
             // Vanilla bottom branch (`references/Celeste.exe.cs.d/Celeste/Level.cs:2800-2816`):
             //   `player.Bottom > bounds.Bottom && CanTransitionTo(player.Center + UnitY * 12) && !DisableDownTransition`
             //   -> and only when nothing solid is 4px below the feet -> `BeforeDownTransition(); NextLevel(...)`.
-            // When no transition happens and `player.Top > bounds.Bottom + 4`, vanilla kills the player
-            // (`player.Die(Vector2.Zero)`); this engine has no death/respawn system yet, so the fall-through case is
-            // reported once per room and the world clamp in `Player::clamp_to_world` keeps the player alive.
+            //   `else if (player.Top > bounds.Bottom && SaveData.Instance.Assists.Invincible)`
+            //   -> play the assist sound and `player.Bounce(bounds.Bottom)`.
+            //   `else if (player.Top > (float)(bounds.Bottom + 4))` -> `player.Die(Vector2.Zero)`.
+            // The two non-transition outcomes are implemented here. `Player::die` does not know
+            // the anchor, so the queued `respawn_point` is passed through
+            // `Player::begin_respawn` and `Player::advance_death` consumes it the way vanilla's
+            // `Level.Reload` reads `Session.RespawnPoint` at `Player.IntroTypes.Respawn`
+            // (`references/Celeste.exe.cs.d/Celeste/Level.cs:1303-1315`).
             let probe = center + Vec2::from_f32s(0.0, 12.0);
             let grounded_below =
                 self.player
@@ -1599,18 +1651,17 @@ impl GameService {
                              (references/Celeste.exe.cs.d/Celeste/Level.cs:2800-2806)"
                         );
                     }
-                    if p_top > bottom + 4.0
-                        && self
-                            .session
-                            .warn_once(&format!("death-below-bottom:{room_name}"))
-                    {
-                        warn!(
-                            room = %room_name,
-                            top = p_top,
-                            bottom,
-                            "player fell out of the room; vanilla dies here \
-                             (references/Celeste.exe.cs.d/Celeste/Level.cs:2810-2815), death is not implemented"
-                        );
+                    // The assist is checked first: an invincible player bounces at the room
+                    // bottom even when they have already passed the death threshold.
+                    if p_top > bottom && self.invincible {
+                        self.play_sfx("event:/game/general/assist_screenbottom");
+                        self.player.bounce(Fx::from_f32(bottom));
+                    } else if p_top > bottom + 4.0 {
+                        let anchor = self.respawn_point.unwrap_or_else(|| {
+                            self.player.pos + Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H)
+                        });
+                        self.player.begin_respawn(anchor);
+                        self.player.die(0);
                     }
                 }
             }
@@ -1722,6 +1773,10 @@ impl GameService {
         self.transition_animated_tiles = Some(std::mem::take(&mut self.session.animated_tiles));
         self.transition_previous_room = Some(self.current_room.clone());
         self.current_room = next_room;
+        // `Session.DeathsInCurrentLevel = 0` as soon as the session's level becomes the new
+        // room (`references/Celeste.exe.cs.d/Celeste/Level.cs:1508`); the counter lives on
+        // this service, mirroring the session field it tracks.
+        self.deaths_in_current_level = 0;
         // Vanilla `LoadLevel` re-assigns `CameraOffset` from the new room's data
         // (`references/Celeste.exe.cs.d/Celeste/Level.cs:437-439`), which clears a value the previous room's
         // trigger latched; the trigger overlap set belongs to the old room, so it restarts empty too.
@@ -1828,6 +1883,44 @@ impl GameService {
             {
                 self.particles
                     .clear_outside(room.bounds.to_rect().inflate(Fx::from_int(16)));
+                // Vanilla ends the transition with
+                // `Session.RespawnPoint = Session.LevelData.Spawns.ClosestTo(to);`
+                // (`references/Celeste.exe.cs.d/Celeste/Level.cs:1624-1625`), where `to` is the
+                // `RespawnTargetTrigger` the player overlaps, or the player's own position when it
+                // overlaps none (`player.CollideFirst<RespawnTargetTrigger>()?.Target ?? player.Position`).
+                // `Session.Level` was switched to the new room at the start of the transition
+                // (`references/Celeste.exe.cs.d/Celeste/Level.cs:1506`), so the spawn list is the
+                // **new** room's `<player>` entities.
+                let anchor = self.player.pos + Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H);
+                let to = room
+                    .triggers
+                    .iter()
+                    .filter(|trigger| {
+                        matches!(
+                            crate::triggers::TriggerKind::parse(&trigger.kind),
+                            Some(crate::triggers::TriggerKind::RespawnTarget)
+                        ) && Self::player_in_trigger(self.player.pos, room, trigger)
+                    })
+                    .find_map(|trigger| {
+                        trigger.nodes.first().map(|&(nx, ny)| {
+                            Vec2::from_f32s(room.bounds.x + nx, room.bounds.y + ny)
+                        })
+                    })
+                    .unwrap_or(anchor);
+                let spawn = crate::session::room_spawn(room, to).unwrap_or_else(|| {
+                    warn!(
+                        room = %room.name,
+                        "transition target room has no spawn points; using its origin"
+                    );
+                    room.origin()
+                });
+                info!(
+                    room = %room.name,
+                    x = spawn.x.to_f32(),
+                    y = spawn.y.to_f32(),
+                    "transition end sets the respawn point"
+                );
+                self.respawn_point = Some(spawn);
             }
             // Vanilla runs `player.OnTransition()` here (references/Celeste.exe.cs.d/Celeste/Level.cs:1626) right after
             // the old room's UnloadEntities: it refills the dash and stamina and re-arms the

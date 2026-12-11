@@ -45,7 +45,7 @@ pub enum TriggerEvent {
 /// Every other vanilla kind (`bloomFadeTrigger`, `lightFadeTrigger`, `musicFadeTrigger`,
 /// `ambienceParamTrigger`, `checkpointBlockerTrigger`, `creditsTrigger`, `interactTrigger`,
 /// `lookoutBlocker`, `minitextboxTrigger`, `noRefillTrigger`, `oshiroTrigger`,
-/// `respawnTargetTrigger`, `stopBoostTrigger`, `windAttackTrigger`) is recorded as
+/// `stopBoostTrigger`, `windAttackTrigger`) is recorded as
 /// unsupported so the loader can warn once per kind rather than pretending it works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerKind {
@@ -53,6 +53,12 @@ pub enum TriggerKind {
     Event,
     /// `changeRespawnTrigger`.
     RespawnPoint,
+    /// `respawnTargetTrigger`.
+    ///
+    /// It is inert on overlap: vanilla's `RespawnTargetTrigger` is a plain `Entity` with no
+    /// `OnEnter` (`references/Celeste.exe.cs.d/Celeste/RespawnTargetTrigger.cs:1-18`), so the
+    /// service reads its `Target` when a transition ends instead.
+    RespawnTarget,
     /// `musicTrigger`.
     Music,
     /// `altMusicTrigger`.
@@ -67,6 +73,7 @@ impl TriggerKind {
         match kind.to_ascii_lowercase().as_str() {
             "eventtrigger" => Some(Self::Event),
             "changerespawntrigger" => Some(Self::RespawnPoint),
+            "respawntargettrigger" => Some(Self::RespawnTarget),
             "musictrigger" => Some(Self::Music),
             "altmusictrigger" => Some(Self::AltMusic),
             "windtrigger" => Some(Self::Wind),
@@ -113,6 +120,9 @@ pub fn event_for(
         TriggerKind::RespawnPoint => Some(TriggerEvent::RespawnPoint {
             target: target_of(trigger)?,
         }),
+        // `RespawnTargetTrigger` never fires on overlap; the transition path in the service
+        // consumes its target instead.
+        TriggerKind::RespawnTarget => None,
         TriggerKind::Music | TriggerKind::AltMusic => {
             let track = string("track");
             if track.is_empty() {
@@ -194,6 +204,20 @@ mod tests {
         assert_eq!(
             event_for(TriggerKind::RespawnPoint, &t, |_| Some(Vec2::ZERO)),
             Some(TriggerEvent::RespawnPoint { target: Vec2::ZERO })
+        );
+    }
+
+    #[test]
+    fn a_respawn_target_trigger_is_inert_on_overlap() {
+        let t = trigger("respawnTargetTrigger", &[]);
+        assert_eq!(
+            TriggerKind::parse("respawnTargetTrigger"),
+            Some(TriggerKind::RespawnTarget)
+        );
+        assert_eq!(
+            event_for(TriggerKind::RespawnTarget, &t, |_| Some(Vec2::ZERO)),
+            None,
+            "the transition path reads its target directly instead"
         );
     }
 

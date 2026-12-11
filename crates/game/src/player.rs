@@ -11,15 +11,15 @@
 //!   continuous walking in one world): collision queries cover **every** room the
 //!   hitbox touches (on a seam both sides are checked, so the head never drives into
 //!   the solid interior of the neighboring room); wall and floor landings snap to
-//!   **world cell edges**, independent of the room origin. When the center falls out
-//!   of every room, the nearest room clamps it back.
+//!   **world cell edges**, independent of the room origin. The room-bounds clamp and the
+//!   fall-out death belong to the service's `check_room_transition` (vanilla
+//!   `Level.EnforceBounds`); the player never clamps itself.
 //! - **Jump is aligned**: `Jump()`'s -105 + `JumpHBoost` (references/Celeste.exe.cs.d/Celeste/Player.cs:2453-2454) + varJump
 //!   clamping (references/Celeste.exe.cs.d/Celeste/Player.cs:3791-3797) + 0.08s buffer (references/Celeste.exe.cs.d/Celeste/Input.cs:153) / 0.1s coyote (references/Celeste.exe.cs.d/Celeste/Player.cs:1581-1588);
 //!   see the provenance comments on each constant.
 //! - **Engine-invented (no vanilla counterpart; deviation declared)**: collision in
-//!   a continuous multi-room world (`Player::hit_in`'s seam double check), the
-//!   world-level fallback clamp (`Player::clamp_to_world`) and the fixed 1/2px
-//!   advance step (`STEP`). Vanilla is **one tile grid per map** (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:270-272) plus a
+//!   a continuous multi-room world (`Player::hit_in`'s seam double check) and the fixed
+//!   1/2px advance step (`STEP`). Vanilla is **one tile grid per map** (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:270-272) plus a
 //!   single room boundary, so collision is naturally map-wide; the engine stores tiles
 //!   per room and can only check seams explicitly. Each function's docs note this.
 //! - **Implemented states**: 0 Normal (references/Celeste.exe.cs.d/Celeste/Player.cs:1146), 1 Climb with stamina (references/Celeste.exe.cs.d/Celeste/Player.cs:1147),
@@ -34,7 +34,7 @@
 use releste_map::Room;
 use releste_math::{Fx, Vec2};
 
-use crate::session::{nearest_room, room_containing, Session};
+use crate::session::Session;
 
 /// Hitbox width (pixels, integer, for room collision).
 ///
@@ -462,12 +462,6 @@ pub struct Player {
     /// (`SceneAs<Level>().DirectionalShake(DashDir, 0.2f)`, references/Celeste.exe.cs.d/Celeste/Player.cs:4532), drained by the
     /// service into [`crate::shake::Shake`] (vanilla keeps the shake on the level).
     shake_request: Option<(Vec2, Fx)>,
-    /// Set when the Invincible assist bounced the player at the level bottom, so the
-    /// service can play the sound vanilla plays there
-    /// (`player.Play("event:/game/general/assist_screenbottom")`,
-    /// references/Celeste.exe.cs.d/Celeste/Level.cs:2810). The player has no audio
-    /// channel of its own here, so the request is drained by the service.
-    assist_bounce_request: bool,
     /// Animation state (vanilla `Sprite`: current animation id, frame, timer, playing).
     pub anim_id: String,
     pub anim_frame: usize,
@@ -625,7 +619,6 @@ impl Player {
             scene_time: Fx::zero(),
             dust: Vec::new(),
             shake_request: None,
-            assist_bounce_request: false,
             anim_id: String::new(),
             anim_frame: 0,
             anim_timer: 0.0,
@@ -726,29 +719,10 @@ impl Player {
             2 => self.dash_update(input, rooms),
             _ => self.normal_update(input, rooms),
         }
-        // Fall death (vanilla Player.Update: if (Top > level.Bounds.Bottom) ... Die,
-        // references/Celeste.exe.cs.d/Celeste/Player.cs:6230-6255). Vanilla checks it during
-        // the vertical move, before `EnforceBounds` clamps the player back, so it must run
-        // before `clamp_to_world` here too; the check runs while airborne and not climbing.
-        if self.phase == PlayerPhase::Alive && !self.on_ground && self.state != 1 {
-            if let Some(bottom) = level_bottom(rooms) {
-                if self.pos.y > bottom {
-                    if self.invincible {
-                        // Vanilla bounces an invincible player at the level bottom instead of
-                        // killing them: `else if (player.Top > (float)bounds.Bottom &&
-                        // SaveData.Instance.Assists.Invincible)` ->
-                        // `player.Play("event:/game/general/assist_screenbottom");` +
-                        // `player.Bounce(bounds.Bottom);`
-                        // (references/Celeste.exe.cs.d/Celeste/Level.cs:2808-2812).
-                        self.bounce(bottom);
-                        self.assist_bounce_request = true;
-                    } else {
-                        self.die(0);
-                    }
-                }
-            }
-        }
-        self.clamp_to_world(rooms);
+        // The world clamp is NOT run here: vanilla checks the room bounds in
+        // `Level.EnforceBounds`, which the service runs **after** the physics, and the
+        // clamp has to come after that check -- otherwise it would catch a falling player
+        // before the death could fire. See `GameService::check_room_transition`.
         self.update_hair_color();
     }
 
@@ -834,11 +808,6 @@ impl Player {
     /// [`crate::shake::Shake`]).
     pub(crate) fn take_shake_request(&mut self) -> Option<(Vec2, Fx)> {
         self.shake_request.take()
-    }
-
-    /// Take the pending "the assist bounced the player at the bottom" request, if any.
-    pub(crate) fn take_assist_bounce_request(&mut self) -> bool {
-        std::mem::take(&mut self.assist_bounce_request)
     }
 
     /// Queue a single `Dust.Burst` (vanilla `Dust.Burst(position, direction, count)`,
@@ -3019,55 +2988,6 @@ impl Player {
             }
         }
     }
-
-    /// World-level fallback: clamp only when the center is not in **any** room.
-    ///
-    /// Previously it unconditionally clamped the player into the rectangle of the "room
-    /// containing the center" -- at a flush room edge the center had just crossed the
-    /// seam, and the clamp yanked the player into the neighboring room (~4px teleport).
-    /// Now walking along a seam is continuous; only when the player truly falls out of
-    /// the world (a gap between rooms, a hot reload shrinking a room) is it caught by the
-    /// **nearest** room, and it is never yanked to the spawn room.
-    fn clamp_to_world(&mut self, rooms: &[Room]) {
-        if self.phase != PlayerPhase::Alive {
-            return;
-        }
-        if room_containing(rooms, self.pos).is_some() {
-            return;
-        }
-        let centre = self.pos + Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H * 0.5);
-        let b = &nearest_room(rooms, centre).bounds;
-        let min_x = Fx::from_f32(b.x);
-        let max_x = Fx::from_f32(b.x + b.w - PLAYER_W);
-        let min_y = Fx::from_f32(b.y);
-        let max_y = Fx::from_f32(b.y + b.h - PLAYER_H);
-
-        if self.pos.x < min_x {
-            self.pos.x = min_x;
-            self.vel.x = Fx::zero();
-        } else if self.pos.x > max_x {
-            self.pos.x = max_x;
-            self.vel.x = Fx::zero();
-        }
-        if self.pos.y < min_y {
-            self.pos.y = min_y;
-            self.vel.y = Fx::zero();
-        } else if self.pos.y > max_y {
-            self.pos.y = max_y;
-            self.vel.y = Fx::zero();
-            self.on_ground = true;
-        }
-    }
-}
-
-/// The bottom edge of the whole level (vanilla level.Bounds.Bottom), the union of the
-/// room bounds (references/Celeste.exe.cs.d/Celeste/Player.cs:6230). An empty level has
-/// no floor to fall out of, so it reports `None`.
-fn level_bottom(rooms: &[Room]) -> Option<Fx> {
-    rooms
-        .iter()
-        .map(|r| Fx::from_f32(r.bounds.y + r.bounds.h))
-        .max()
 }
 
 /// Clamp one step to `+/-STEP`, without exceeding the remaining displacement.
@@ -3225,19 +3145,27 @@ mod tests {
         assert_eq!(p.vel.x, Fx::zero());
     }
 
+    /// `Player::step` does not clamp the player into the room: the room-bounds clamp is the
+    /// service's job (vanilla `Level.EnforceBounds`,
+    /// `references/Celeste.exe.cs.d/Celeste/Player.cs:1914-1917`).
     #[test]
-    fn player_never_leaves_the_room() {
+    fn player_step_leaves_the_room_bounds_to_the_service() {
         let room = floor_room();
-        // Start outside the room horizontally but at floor height: a player below the
-        // whole level now dies instead of being clamped back (see
-        // `falling_below_the_level_kills_the_player`), so the vertical case is covered
-        // there and this test exercises the horizontal clamp.
+        // Start outside the room horizontally but at floor height: the horizontal clamp is no
+        // longer run by `step`, so the player keeps its x while it falls.
         let mut p = Player::new(Vec2::from_f32s(400.0, 13.0));
         for _ in 0..60 {
             p.step(&Input::default(), std::slice::from_ref(&room));
         }
-        assert!(p.pos.x.to_f32() <= 32.0 - PLAYER_W);
-        assert!(p.pos.y.to_f32() <= 32.0 - PLAYER_H);
+        assert_eq!(
+            p.pos.x.to_f32(),
+            400.0,
+            "step must not clamp x into the room"
+        );
+        assert!(
+            p.pos.y.to_f32() > 13.0,
+            "the player keeps falling instead of being clamped"
+        );
     }
 
     #[test]
@@ -3959,37 +3887,25 @@ mod tests {
         );
     }
 
-    /// A gap between two rooms (A x[0,64], B x[128,192]): when falling out of every room,
-    /// the player is caught by the **nearest** room rather than yanked to the spawn room
-    /// (the old implementation's fallback target).
+    /// A gap between two rooms (A x[0,64], B x[128,192]): `Player::step` does **not** clamp
+    /// the player back into the nearest room. The room-bounds clamp and the fall-out death
+    /// belong to the service's `check_room_transition` (vanilla `Level.EnforceBounds`,
+    /// `references/Celeste.exe.cs.d/Celeste/Player.cs:1914-1917`), so the player module only
+    /// leaves the out-of-room player to it.
     #[test]
-    fn falling_into_a_gap_is_caught_by_the_nearest_room() {
+    fn a_gap_between_rooms_is_left_to_the_bounds_check() {
         // There is no room over the gap; B does not take part (A is nearer). B gets a floor
         // but must not be chosen.
         let rooms = [seam_room(0.0, true), seam_room(128.0, true)];
-        // Drop the player straight into the gap (center 74 is outside every room): within
-        // one tick the nearest room A must clamp it back to its right edge (64 - 8 = 56) --
-        // that is the fallback.
+        // Drop the player straight into the gap (center 74 is outside every room).
         let mut p = Player::new(Vec2::from_f32s(70.0, 48.0));
         p.step(&Input::default(), &rooms);
         assert_eq!(
             p.pos.x.to_f32(),
-            56.0,
-            "the gap must be guarded by the nearest room's right edge"
+            70.0,
+            "Player::step must not clamp the player into the nearest room"
         );
-        // Land on A's floor (the clamp only fixes x; landing relies on subsequent gravity).
-        for _ in 0..120 {
-            if p.on_ground {
-                break;
-            }
-            p.step(&Input::default(), &rooms);
-        }
-        assert!(
-            p.on_ground,
-            "the guard stands the player on the room's bottom edge"
-        );
-        // It must never be yanked to B (x >= 120).
-        assert!(p.pos.x.to_f32() < 100.0, "must not teleport across the map");
+        assert!(!p.is_dead(), "the player module never kills the player");
     }
 
     /// Dash: 240 px/s (4 px/tick) for 0.15s (9 ticks), then 160 px/s (8/3 px/tick) at the
@@ -6606,7 +6522,7 @@ mod tests {
     #[test]
     fn respawn_teleports_and_eases_the_body_in() {
         let room = floor_room();
-        let mut p = settled(&room, 40.0);
+        let mut p = settled(&room, 8.0);
         let death_pos = p.pos;
         p.respawn(Vec2::from_f32s(8.0, 32.0));
         // The hitbox top-left is the bottom-centre anchor minus (W/2, H).
@@ -6634,24 +6550,26 @@ mod tests {
         assert_eq!(p.render_offset(), Vec2::ZERO);
     }
 
-    /// Falling below the level bottom while airborne kills the player
-    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:6230-6255).
+    /// The room-bounds fall-out decision lives in the service's `check_room_transition`
+    /// (vanilla `Level.EnforceBounds`, `references/Celeste.exe.cs.d/Celeste/Player.cs:1914-1917`),
+    /// not in `Player::step`; the player no longer runs its own world-level death test.
     #[test]
-    fn falling_below_the_level_kills_the_player() {
+    fn falling_out_of_the_room_is_left_to_the_bounds_check() {
         let room = floor_room();
         let mut p = Player::new(Vec2::from_f32s(8.0, 200.0));
-        assert!(!p.on_ground);
-        p.step(&Input::default(), std::slice::from_ref(&room));
-        assert!(p.is_dead(), "falling out of the level triggers Die");
-        assert_eq!(p.phase(), PlayerPhase::Dying);
-        // A dead player is not clamped back into the world.
-        let before = p.pos;
-        p.step(&Input::default(), std::slice::from_ref(&room));
-        assert_eq!(p.pos, before, "the dead body is not clamped");
+        for _ in 0..5 {
+            p.step(&Input::default(), std::slice::from_ref(&room));
+        }
+        assert!(!p.is_dead(), "Player::step does not kill a falling player");
+        assert!(
+            p.pos.y.to_f32() > 200.0,
+            "the player keeps falling out of the room"
+        );
     }
 
-    /// A player standing on the floor does not fall-die: the check only runs while
-    /// airborne (references/Celeste.exe.cs.d/Celeste/Player.cs:6230).
+    /// A player standing on the floor never falls out of the room, so the service's
+    /// room-bounds death never has a reason to fire
+    /// (references/Celeste.exe.cs.d/Celeste/Level.cs:2800-2816).
     #[test]
     fn grounded_player_does_not_fall_die() {
         let room = floor_room();
@@ -6678,22 +6596,23 @@ mod tests {
         assert!(p.take_shake_request().is_none(), "no death, no shake");
     }
 
-    /// The Invincible assist bounces the player at the level bottom instead of killing
-    /// them, and asks for the vanilla sound
-    /// (`player.Play("event:/game/general/assist_screenbottom");` +
-    /// `player.Bounce(bounds.Bottom);`, references/Celeste.exe.cs.d/Celeste/Level.cs:2808-2812).
+    /// `player.Bounce(bounds.Bottom)` (vanilla `Level.cs:2808-2812`): the hitbox bottom lands on
+    /// `from_y`, the dash refills and the player is pushed back up
+    /// (references/Celeste.exe.cs.d/Celeste/Player.cs:2684-2713). The service calls this when
+    /// the Invincible assist keeps the player alive at the room bottom.
     #[test]
-    fn an_invincible_player_bounces_at_the_level_bottom() {
+    fn bounce_lands_the_hitbox_on_the_given_bottom_and_pushes_up() {
         let room = floor_room();
-        let mut p = Player::new(Vec2::from_f32s(8.0, 200.0));
-        p.invincible = true;
-        p.step(&Input::default(), std::slice::from_ref(&room));
-        assert!(!p.is_dead(), "the assist keeps the player alive");
-        assert_eq!(p.phase(), PlayerPhase::Alive);
-        assert!(
-            p.take_assist_bounce_request(),
-            "the bounce asks the service for the vanilla sound"
+        let mut p = settled(&room, 4.0);
+        p.dashes = 0;
+        let from_y = 120.0;
+        p.bounce(Fx::from_f32(from_y));
+        assert_eq!(
+            (p.pos.y + Fx::from_int(PLAYER_H_PX)).to_f32(),
+            from_y,
+            "the hitbox bottom stands on from_y"
         );
         assert!(p.vel.y < Fx::zero(), "the bounce pushes the player back up");
+        assert_eq!(p.dashes, p.max_dashes, "the dash refills");
     }
 }

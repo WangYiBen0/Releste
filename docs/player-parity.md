@@ -31,11 +31,16 @@ Ordered by how quickly a player would notice, not by difficulty.
 7. **Colliders and blocks**: `OnDashCollide` (`DashBlock`, `DreamBlock`),
    `LedgeBlocker` (`DashCorrectCheck` is a stub that returns false),
    `ClimbBlocker.EdgeCheck`.
-8. **Triggers and lifecycle**: `CleanUpTriggers`, `ClimbTrigger`, `OnSquish`,
-   `SceneEnd`, `Die` and the complete death/respawn flow. The boundary hooks
-   (`OnBoundsH/V`) themselves are ported as part of the room-bounds clamp; only
-   `Die` and the respawn flow are missing, so falling out of the bottom of the
-   world is reported once per room and then clamped instead of killing the player.
+8. **Triggers and lifecycle**: `CleanUpTriggers`, `ClimbTrigger`, `OnSquish`
+   and `SceneEnd` are missing. `Die` **is** ported (`Player::die`,
+   `references/Celeste.exe.cs.d/Celeste/Player.cs:2862-2915`): the room-bounds fall-out
+   branch fires from the service (`Level.EnforceBounds`,
+   `references/Celeste.exe.cs.d/Celeste/Level.cs:2808-2816`), the dead-body slide and the
+   respawn ease are implemented, and the Invincible assist bounces at the room bottom. What
+   is **not** modelled is the rest of the death flow: `PlayerDeadBody`'s screen wipe,
+   `Level.Reload` -> `UnloadLevel` + `LoadLevel(Player.IntroTypes.Respawn)`
+   (`references/Celeste.exe.cs.d/Celeste/Level.cs:1400-1434`) and the other `Die` callers
+   (respawn-into-solid, the tutorial fall, `CameraLockMode != None` bottom branch).
 9. **Triggers as entities**: only `cameraTargetTrigger` and `cameraOffsetTrigger`
    are evaluated (from `service.rs`, not from a trigger entity). `eventTrigger`,
    `musicTrigger`, `windTrigger`, `changeRespawnTrigger` and the rest of the
@@ -60,10 +65,19 @@ Ordered by how quickly a player would notice, not by difficulty.
   vanilla's `MoveH`/`MoveV` integer remainder (`movementCounter`).
 - **`grounded_at`** has no JumpThru branch (section 2.4).
 - **`DashCorrectCheck`** always returns false (no `LedgeBlocker` registered).
-- **No death or chapter state**: the session never restarts, so `Die` is
-  absent. `Level.EnforceBounds`' death branch (top below `Bounds.Bottom + 4`,
-  references/Celeste.exe.cs.d/Celeste/Level.cs:2809-2816) is therefore replaced by a
-  one-time warning per room plus the world clamp.
+- **Death restarts nothing**: `Die` and the dead-body ease are ported
+  (`Player::die` / `Player::respawn`,
+  references/Celeste.exe.cs.d/Celeste/Player.cs:2862-2915), and the room-bounds death branch
+  fires from the service (`references/Celeste.exe.cs.d/Celeste/Level.cs:2808-2816`), but
+  the session is **not** restarted the way vanilla does: `PlayerDeadBody`'s screen wipe,
+  `Level.Reload` -> `UnloadLevel` + `LoadLevel(Player.IntroTypes.Respawn)`
+  (`references/Celeste.exe.cs.d/Celeste/Level.cs:1400-1434`) and the chapter/area lifecycle
+  are not modelled. A death eases the existing body back to the respawn point instead of
+  reloading the room, and `Session.DeathsInCurrentLevel` is reset only on a room transition
+  (`references/Celeste.exe.cs.d/Celeste/Level.cs:1508`).
+- **World-level fallback clamp removed**: `Player::clamp_to_world` is gone; a player that
+  leaves the current room's bounds is handled by the service's room-bounds check (vanilla
+  `Level.EnforceBounds`, `references/Celeste.exe.cs.d/Celeste/Player.cs:1914-1917`).
 - **Backdrop subtypes**: only `parallax` and the snow effects are drawn; the
   other types in references/Celeste.exe.cs.d/Celeste/MapData.cs:378-457
   (`windsnow`, `dreamstars`, `stars`, `mirrorfg`, `reflectionfg`, `godrays`,
