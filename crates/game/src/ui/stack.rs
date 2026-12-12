@@ -23,11 +23,18 @@ pub trait Surface {
     fn captures_input(&self) -> bool;
     /// Whether the simulation should freeze while this surface is open.
     fn pauses_simulation(&self) -> bool;
-    /// Downcast hook, so the host can drive a concrete surface without an enum.
+    /// This surface as a keyboard-driven menu, when it is one.
     ///
-    /// Every implementation returns `self`; the generic parameter is fixed by the caller
-    /// (`as_any_mut::<PauseMenu>()`), which keeps the stack free of a type list.
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    /// A surface that only consumes input (the console overlay, a future modal) leaves this
+    /// at the default `None`; menu screens override it so the renderer and the input router
+    /// can drive them through [`crate::ui::MenuSurface`] without knowing their concrete type.
+    fn as_menu(&self) -> Option<&dyn crate::ui::MenuSurface> {
+        None
+    }
+    /// Mutable access to this surface as a menu, when it is one.
+    fn as_menu_mut(&mut self) -> Option<&mut dyn crate::ui::MenuSurface> {
+        None
+    }
 }
 
 /// The stack of open surfaces. Empty means "game as usual".
@@ -55,6 +62,11 @@ impl UiStack {
     /// The topmost surface, for the host to drive.
     pub fn top_mut(&mut self) -> Option<&mut Box<dyn Surface>> {
         self.open.last_mut()
+    }
+
+    /// The topmost surface, read-only.
+    pub fn top(&self) -> Option<&dyn Surface> {
+        self.open.last().map(|s| s.as_ref())
     }
 
     /// Whether anything is open.
@@ -96,9 +108,6 @@ mod tests {
         }
         fn pauses_simulation(&self) -> bool {
             self.pauses
-        }
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
         }
     }
 

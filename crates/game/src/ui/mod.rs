@@ -8,16 +8,52 @@
 //!
 //! - [`stack`]: which surface owns the keyboard; the top of the stack eats input first and
 //!   the simulation only sees what is left.
-//! - [`pause`]: the pause menu itself (resume / retry / options later).
+//! - [`pause`]: the pause menu itself (resume / retry / options).
+//! - [`main_menu`]: the start screen's main menu, vanilla
+//!   [`OuiMainMenu`](references/Celeste.exe.cs.d/Celeste/OuiMainMenu.cs).
+//! - [`level_select`]: the map picker, the engine's stand-in for vanilla's chapter select.
 //!
 //! The console is *not* here: it has no window dependency and is shared with the headless
 //! command channel, so it lives in [`crate::console`].
 
+pub mod level_select;
+pub mod main_menu;
 pub mod pause;
 pub mod stack;
-// The menu renderer that consumes the model's full API is still being written; until it
-// lands, the parts it will use look unused to the binary-crate lint.
 #[allow(dead_code)]
 pub mod textmenu;
 
 pub use stack::UiStack;
+
+/// The keyboard-driven surface a menu screen exposes.
+///
+/// Every menu screen on the [`UiStack`] is a [`stack::Surface`] (it owns the keyboard and
+/// pauses the simulation) and a [`MenuSurface`] (it has rows the arrow keys walk and a
+/// highlighted row Enter activates). The renderer and the input router both drive screens
+/// through this trait, so they never need to know whether the top of the stack is the pause
+/// menu, the main menu or the level picker.
+pub trait MenuSurface {
+    /// The rows of the menu that currently owns the keyboard.
+    fn items(&self) -> &[textmenu::Item];
+
+    /// The index of the highlighted row in the top menu.
+    fn selected(&self) -> Option<usize>;
+
+    /// Move the selection up.
+    fn up(&mut self);
+
+    /// Move the selection down.
+    fn down(&mut self);
+
+    /// Close the top menu; returns whether anything was closed.
+    fn escape(&mut self) -> bool;
+
+    /// Activate the highlighted row.
+    fn confirm(&mut self) -> Option<textmenu::Outcome>;
+
+    /// Step the highlighted option left.
+    fn left(&mut self) -> Option<textmenu::Outcome>;
+
+    /// Step the highlighted option right.
+    fn right(&mut self) -> Option<textmenu::Outcome>;
+}

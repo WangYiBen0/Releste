@@ -18,6 +18,7 @@ mod overlay;
 mod particles;
 mod paths;
 mod player;
+mod save;
 mod service;
 mod session;
 mod settings;
@@ -384,6 +385,7 @@ fn run(args: &Args) -> anyhow::Result<()> {
     let app = GameApp::new(
         paths,
         session,
+        map_name,
         plugins,
         args.screenshot.clone(),
         args.frame_count(),

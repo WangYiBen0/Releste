@@ -388,6 +388,60 @@ impl GameService {
         }
     }
 
+    /// Swap in a new map, rebuilding the player, static batch and camera.
+    ///
+    /// Vanilla loads another area through `LevelLoader` + `LoadLevel`
+    /// (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:26,299). The engine keeps the
+    /// service alive so the plugin host, the map watcher and the audio survive the change
+    /// (AGENTS.md 4.3); what is rebuilt is exactly the per-map state `GameService::new`
+    /// derives from the session: the player at the new spawn, the static batch, the camera,
+    /// the room and the trigger/transition bookkeeping.
+    pub fn load_map(&mut self, session: Session, gpu: Option<&GpuRenderer>) {
+        let player = Player::new(session.spawn - Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H));
+        let spawn_room = session.spawn_room.clone();
+        let current_room = spawn_room.clone();
+        let anchor = player.pos + Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H);
+        let initial_spawn = session.spawn;
+        let (session, static_draws, built_room) = match gpu {
+            Some(gpu) => {
+                let idx = session
+                    .doc
+                    .rooms
+                    .iter()
+                    .position(|r| r.name == spawn_room)
+                    .unwrap_or(0);
+                let mut session = session;
+                let draws = session.build_static(gpu, idx);
+                let built = session.doc.rooms[idx].name.clone();
+                (session, draws, built)
+            }
+            None => (session, Vec::new(), spawn_room.clone()),
+        };
+        let camera = Camera::at(Self::vanilla_camera_center(&session, anchor, &spawn_room));
+
+        self.session = session;
+        self.player = player;
+        self.static_draws = static_draws;
+        self.static_dirty = gpu.is_none();
+        self.built_room = built_room;
+        self.current_room = current_room;
+        self.reported_room = spawn_room;
+        self.camera = camera;
+        self.prev_camera = camera;
+        self.transition = None;
+        self.transition_statics = None;
+        self.transition_animated_tiles = None;
+        self.transition_previous_room = None;
+        self.camera_offset = None;
+        self.camera_offset_inside.clear();
+        self.triggers_fired.clear();
+        self.overflow_warned = false;
+        self.pending_dash_audio = None;
+        self.particles = crate::particles::ParticleSystem::new();
+        self.respawn_point = Some(initial_spawn);
+        self.deaths_in_current_level = 0;
+    }
+
     /// Vanilla camera center: `Player.CameraTarget` is the camera **center** of `Position + (-160,-90)`
     /// clamped into `[Left+160, Right-160] x [Top+90, Bottom-90]`
     /// (equivalent to vanilla clamping the camera top-left into `[Left, Top, Right-320, Bottom-180]`
@@ -899,7 +953,7 @@ impl GameService {
         alpha: f32,
         batch: &mut SpriteBatch,
         console: &crate::console::Console,
-        menu: Option<&crate::ui::pause::PauseMenu>,
+        menu: Option<&dyn crate::ui::MenuSurface>,
     ) {
         // The clear color comes from the map style (`<Style color=...>` -> `MapStyle::background_color`).
         gpu.set_clear_color(self.session.clear_color());

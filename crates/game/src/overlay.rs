@@ -61,7 +61,7 @@ pub(crate) fn push_overlay(
     camera: &Camera,
     alpha: f32,
     console: &crate::console::Console,
-    menu: Option<&crate::ui::pause::PauseMenu>,
+    menu: Option<&dyn crate::ui::MenuSurface>,
 ) {
     let Some((pixel_group, pixel_sprite)) = service.session.atlas.sprite(PIXEL_SPRITE) else {
         return;
@@ -197,9 +197,10 @@ pub(crate) fn push_overlay(
         }
     }
 
-    // Pause menu: a centred panel drawn in the same base-pixel space as the console.
-    // Vanilla puts it in the HUD pass as a `TextMenu` with
-    // `Tag = Tags.PauseUpdate | Tags.HUD` (references/Celeste.exe.cs.d/Celeste/TextMenu.cs:741).
+    // Menu screen: a centred panel drawn in the same base-pixel space as the console.
+    // Vanilla puts the pause menu in the HUD pass as a `TextMenu` with
+    // `Tag = Tags.PauseUpdate | Tags.HUD` (references/Celeste.exe.cs.d/Celeste/TextMenu.cs:741);
+    // the main menu and level picker are drawn the same way.
     if let Some(menu) = menu {
         let items = menu.items();
         let rows = items.len() as f32;

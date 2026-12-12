@@ -23,6 +23,7 @@ use winit::window::{Window, WindowId};
 
 use crate::paths::Paths;
 use crate::player::Input;
+use crate::save::SaveManager;
 use crate::service::{boot_audio, boot_plugins, watch_maps, GameService};
 use crate::session::Session;
 
@@ -85,15 +86,23 @@ pub struct GameApp {
     /// Simulation speed multiplier, set by the `time` command
     /// (vanilla `Engine.TimeRate`, `references/Celeste.exe.cs.d/Celeste/Commands.cs:470-474`).
     time_rate: f32,
-    /// Open screens (pause menu). The top surface owns the keyboard.
+    /// Open screens (pause menu, main menu, level select). The top surface owns the keyboard.
     ui: crate::ui::UiStack,
+    /// The engine save file, loaded once at start (see [`crate::save`]).
+    save: SaveManager,
+    /// The map currently loaded, recorded in the save as the last map played.
+    map_name: String,
 }
 
 impl GameApp {
     /// Build the application. Only data is prepared here; the GPU and window wait for `resumed`.
+    // The launch inputs come straight from `main.rs`; bundling them into a struct would add
+    // a layer for a single call site (AGENTS.md 5.1).
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         paths: Paths,
         session: Session,
+        map_name: String,
         load_plugins: bool,
         screenshot: Option<PathBuf>,
         screenshot_after: u64,
@@ -104,10 +113,12 @@ impl GameApp {
         let skin = resolve_skin(&settings.skin, skin_override.as_deref());
         let watcher = watch_maps(&paths);
         let settings_watcher = watch_settings(&config, &paths);
+        let save = SaveManager::load(&paths);
         let now = Instant::now();
         GameApp {
             paths,
             session: Some(session),
+            map_name,
             watcher,
             load_plugins,
             window: None,
@@ -139,6 +150,7 @@ impl GameApp {
             time_rate: 1.0,
             capture_writer: None,
             ui: crate::ui::UiStack::new(),
+            save,
         }
     }
 
@@ -224,6 +236,22 @@ impl GameApp {
             None
         };
 
+        // The save carries the two assist toggles the menus flip (vanilla keeps them in
+        // `SaveData.Instance.Assists`, references/Celeste.exe.cs.d/Celeste/SaveData.cs),
+        // so a toggled Invincible / InvisibleMotion comes back after a restart. They only
+        // ever turn flags on: a config default never overrides the save, and the menus write
+        // both back on change.
+        let (saved_invincible, saved_smooth_motion) = {
+            let save = self.save.data();
+            (save.invincible, save.smooth_motion)
+        };
+        if saved_invincible {
+            self.settings.invincible = true;
+        }
+        if saved_smooth_motion {
+            self.settings.smooth_motion = true;
+        }
+
         let mut service = GameService::new(session, host, self.watcher.take(), Some(&gpu));
         service.audio = boot_audio(&self.paths);
         service.skin = self.skin.clone();
@@ -239,6 +267,15 @@ impl GameApp {
         self.last = now;
         self.fps_last = now;
         info!("window ready");
+
+        // Vanilla opens the title screen and, on confirm, the main menu
+        // (references/Celeste.exe.cs.d/Celeste/OuiTitleScreen.cs, OuiMainMenu.cs). The engine
+        // has no title screen, so the main menu is the first screen; it owns the keyboard,
+        // which also pauses the freshly loaded session behind it.
+        self.ui.push(Box::new(crate::ui::main_menu::MainMenu::new(
+            self.settings.invincible,
+        )));
+        self.set_paused(true);
     }
 
     /// Create the wgpu device. `pollster` is not pulled in (AGENTS.md 15.1).
@@ -447,7 +484,7 @@ impl GameApp {
         self.set_paused(true);
     }
 
-    /// Close the pause menu and resume.
+    /// Close every open menu and resume the simulation.
     fn close_pause(&mut self) {
         while self.ui.pop().is_some() {}
         self.set_paused(false);
@@ -455,52 +492,47 @@ impl GameApp {
 
     /// Drive the open menu with this key, returning whether it consumed it.
     fn key_to_menu(&mut self, code: KeyCode) -> bool {
-        let Some(top) = self.ui.top_mut() else {
-            return false;
-        };
-        let Some(menu) = top
-            .as_any_mut()
-            .downcast_mut::<crate::ui::pause::PauseMenu>()
-        else {
-            return false;
-        };
-        match code {
-            KeyCode::ArrowUp => {
-                menu.up();
-                true
-            }
-            KeyCode::ArrowDown => {
-                menu.down();
-                true
-            }
-            KeyCode::ArrowLeft => {
-                if let Some(outcome) = menu.left() {
-                    self.apply_menu_outcome(outcome);
+        // The outcome is collected inside the surface borrow and applied after it ends, so
+        // the mutable borrow of the stack does not overlap the host's own state changes.
+        let mut outcome: Option<crate::ui::textmenu::Outcome> = None;
+        let mut close_top = false;
+        {
+            let Some(menu) = self.ui.top_mut().and_then(|s| s.as_menu_mut()) else {
+                return false;
+            };
+            match code {
+                KeyCode::ArrowUp => {
+                    menu.up();
                 }
-                true
-            }
-            KeyCode::ArrowRight => {
-                if let Some(outcome) = menu.right() {
-                    self.apply_menu_outcome(outcome);
+                KeyCode::ArrowDown => {
+                    menu.down();
                 }
-                true
-            }
-            KeyCode::Escape => {
-                // ESC closes a sub-menu first, then the pause menu itself
-                // (references/Celeste.exe.cs.d/Celeste/Level.cs:2393-2400).
-                if !menu.escape() {
-                    self.close_pause();
+                KeyCode::ArrowLeft => {
+                    outcome = menu.left();
                 }
-                true
-            }
-            KeyCode::Enter => {
-                if let Some(outcome) = menu.confirm() {
-                    self.apply_menu_outcome(outcome);
+                KeyCode::ArrowRight => {
+                    outcome = menu.right();
                 }
-                true
+                KeyCode::Escape => {
+                    // ESC closes a sub-menu first, then pops the top screen
+                    // (references/Celeste.exe.cs.d/Celeste/Level.cs:2393-2400).
+                    if !menu.escape() {
+                        close_top = true;
+                    }
+                }
+                KeyCode::Enter => {
+                    outcome = menu.confirm();
+                }
+                _ => {}
             }
-            _ => true, // an open menu swallows everything, like a modal
         }
+        if let Some(outcome) = outcome {
+            self.apply_menu_outcome(outcome);
+        }
+        if close_top {
+            self.ui.pop();
+        }
+        true
     }
 
     /// Apply what a menu row did: the action, its sound, and any state change.
@@ -509,6 +541,18 @@ impl GameApp {
             self.play_menu_sfx(sfx);
         }
         match outcome.action {
+            Some(crate::ui::textmenu::Action::Start) => {
+                info!("starting the current map");
+                self.close_pause();
+            }
+            Some(crate::ui::textmenu::Action::LevelSelect) => {
+                self.ui
+                    .push(Box::new(crate::ui::level_select::LevelSelect::new(
+                        self.paths.map_names(),
+                    )));
+            }
+            Some(crate::ui::textmenu::Action::LoadMap(map)) => self.load_map(&map),
+            Some(crate::ui::textmenu::Action::SaveQuit) => self.save_and_quit(),
             Some(crate::ui::textmenu::Action::Resume) => self.close_pause(),
             Some(crate::ui::textmenu::Action::Quit) => {
                 info!("quit requested from the pause menu");
@@ -528,6 +572,41 @@ impl GameApp {
             }
             None => {}
         }
+    }
+
+    /// Load another map into the running service.
+    ///
+    /// The service is swapped in place: the plugin host, the map watcher and the audio all
+    /// survive, and only the per-map state is rebuilt (AGENTS.md 4.3). The save's last map
+    /// is updated so a later save-and-quit returns here.
+    fn load_map(&mut self, map: &str) {
+        match Session::load_with_skin(map, self.skin_override.as_deref(), &self.paths) {
+            Ok(session) => {
+                let gpu = self.gpu.as_ref();
+                if let Some(kernel) = self.kernel.as_mut() {
+                    if let Some(service) = kernel.resolve_mut::<GameService>() {
+                        service.load_map(session, gpu);
+                        service.skin = self.skin.clone();
+                    }
+                }
+                self.map_name = map.to_string();
+                self.save.set_last_map(map);
+                info!(map = %map, "map loaded from the level select");
+                self.close_pause();
+            }
+            Err(e) => {
+                warn!(map = %map, error = %format!("{e:#}"), "failed to load the map");
+            }
+        }
+    }
+
+    /// Write the save file and ask the event loop to exit.
+    fn save_and_quit(&mut self) {
+        match self.save.save() {
+            Ok(()) => info!(path = %self.save.path().display(), "save written; quitting"),
+            Err(e) => warn!(error = %format!("{e:#}"), "save failed"),
+        }
+        self.exit_requested = true;
     }
 
     /// Play a menu sound through the audio manager.
@@ -554,6 +633,7 @@ impl GameApp {
     /// Apply the smooth-motion switch.
     fn set_smooth_motion(&mut self, on: bool) {
         self.settings.smooth_motion = on;
+        self.save.data_mut().smooth_motion = on;
         if let Some(service) = self.service_mut() {
             service.smooth_motion = on;
         }
@@ -567,6 +647,7 @@ impl GameApp {
     /// is on (`references/Celeste.exe.cs.d/Celeste/Player.cs:2865-2866`).
     fn set_invincible(&mut self, on: bool) {
         self.settings.invincible = on;
+        self.save.data_mut().invincible = on;
         if let Some(service) = self.service_mut() {
             service.invincible = on;
         }
@@ -910,13 +991,6 @@ impl GameApp {
             },
         }
     }
-    /// The open pause menu, if one is on top of the UI stack.
-    fn pause_menu(&mut self) -> Option<&crate::ui::pause::PauseMenu> {
-        let top = self.ui.top_mut()?;
-        top.as_any_mut()
-            .downcast_ref::<crate::ui::pause::PauseMenu>()
-    }
-
     /// Mutable handle to the game service, if the kernel is up.
     fn service_mut(&mut self) -> Option<&mut GameService> {
         self.kernel.as_mut()?.resolve_mut::<GameService>()
@@ -1033,6 +1107,15 @@ impl GameApp {
             }
         }
 
+        // Deaths are counted in the service; the delta is folded into the save so the
+        // cumulative counter survives the session (vanilla `SaveData.AddDeath`).
+        let deaths_before = self
+            .kernel
+            .as_ref()
+            .and_then(|k| k.resolve::<GameService>())
+            .map(|service| service.deaths)
+            .unwrap_or(0);
+
         self.accumulator += wall;
 
         // Console input is captured, so the game must not advance from held movement
@@ -1055,6 +1138,18 @@ impl GameApp {
             warn!("simulation fell behind; dropping the backlog");
             self.accumulator = Duration::ZERO;
         }
+
+        let deaths_now = self
+            .kernel
+            .as_ref()
+            .and_then(|k| k.resolve::<GameService>())
+            .map(|service| service.deaths);
+        if let Some(deaths) = deaths_now {
+            if deaths > deaths_before {
+                self.save.add_deaths(deaths - deaths_before);
+            }
+        }
+
         self.alpha = (self.accumulator.as_secs_f64() / step.as_secs_f64()).clamp(0.0, 1.0) as f32;
 
         self.fps_frames += 1;
@@ -1090,22 +1185,16 @@ impl GameApp {
 
     /// Draw one frame; with `--screenshot`, capture the frame to disk and exit when it is due.
     fn draw(&mut self, event_loop: &ActiveEventLoop) {
-        // The menu is tiny (a label list); snapshotting it before the kernel borrow keeps
-        // the borrow graph simple and costs nothing measurable.
-        let menu = self.pause_menu().cloned();
+        // The menu is tiny (a label list); reading the top surface before the kernel borrow
+        // keeps the borrow graph simple and costs nothing measurable.
+        let menu = self.ui.top().and_then(|surface| surface.as_menu());
         let (Some(kernel), Some(gpu)) = (self.kernel.as_mut(), self.gpu.as_mut()) else {
             return;
         };
         let Some(service) = kernel.resolve_mut::<GameService>() else {
             return;
         };
-        service.render(
-            gpu,
-            self.alpha,
-            &mut self.batch,
-            &self.console,
-            menu.as_ref(),
-        );
+        service.render(gpu, self.alpha, &mut self.batch, &self.console, menu);
         let camera = service.render_camera(self.alpha);
         let lighting = service.render_lighting();
         if let Err(e) = gpu.render(&self.batch, &camera, &lighting) {
@@ -1129,20 +1218,14 @@ impl GameApp {
         let Some(path) = self.screenshot.clone() else {
             return Ok(());
         };
-        let menu = self.pause_menu().cloned();
+        let menu = self.ui.top().and_then(|surface| surface.as_menu());
         let (Some(kernel), Some(gpu)) = (self.kernel.as_mut(), self.gpu.as_mut()) else {
             anyhow::bail!("renderer is not ready");
         };
         let Some(service) = kernel.resolve_mut::<GameService>() else {
             anyhow::bail!("game service is gone");
         };
-        service.render(
-            gpu,
-            self.alpha,
-            &mut self.batch,
-            &self.console,
-            menu.as_ref(),
-        );
+        service.render(gpu, self.alpha, &mut self.batch, &self.console, menu);
         let camera = service.render_camera(self.alpha);
         let lighting = service.render_lighting();
         let (width, height, pixels) = gpu

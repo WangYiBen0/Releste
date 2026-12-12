@@ -122,6 +122,17 @@ once per kind.
 
 ---
 
+## Menus, save data and level select
+
+| System | Status | Notes |
+|---|---|---|
+| Main menu | partial | Start / level select / options / save-and-quit / exit rows on the UI stack (`crates/game/src/ui/main_menu.rs`), in vanilla's button order (`references/Celeste.exe.cs.d/Celeste/OuiMainMenu.cs:40-70`). The title screen is not ported: the main menu opens over a freshly loaded session and owns the keyboard. |
+| Pause menu | partial | Resume, options (screen shake, invincibility) and save-and-quit are wired; retry, restart area and the chapter-specific rows are not (`crates/game/src/ui/pause.rs`). |
+| Save data | partial | Engine-native bincode file at `saves/releste.bin` (`crates/game/src/save.rs`), holding the name, the cumulative death counter, the last map loaded and the Invincible / InvisibleMotion flags. Missing: vanilla's save slots, the strawberry / heart-gem / cassette counters, unlocked areas and the area-stat shape (`references/Celeste.exe.cs.d/Celeste/SaveData.cs`, `UserIO.cs:15-60`). |
+| Level select | partial | Lists the `.map` files under the maps directory (`crates/game/src/ui/level_select.rs`); it is the engine's stand-in for vanilla's chapter select (`OuiChapterSelect` / `OuiChapterPanel`). Missing: the area / mode / checkpoint hierarchy. |
+
+---
+
 ## Plugins
 
 Short answer to "which systems are not implemented as plugins": every system that
@@ -143,7 +154,7 @@ only calls `PluginHost::tick` and counts what is loaded (`crates/game/src/servic
 ### What is hardwired instead
 
 `player`, `camera`, `session` (map, rooms, tile grid, triggers, entity spawn),
-`crates/render`, `crates/audio`, `crates/game/src/ui` (pause menu, text menu),
+`crates/render`, `crates/audio`, `crates/game/src/ui` (pause menu, text menu, main menu, level select),
 `crates/game/src/console`, and `crates/game/src/lighting` are all compiled into the
 binary and called directly. Turning any of them into a plugin is a refactor of the
 call graph first and an ABI second; registering a name is not enough.

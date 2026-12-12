@@ -17,6 +17,11 @@ pub struct Paths {
     plugins: PathBuf,
 }
 
+/// Directory (under the workspace root) holding the engine save file.
+pub const SAVE_DIR_NAME: &str = "saves";
+/// The engine save file name.
+pub const SAVE_FILE_NAME: &str = "releste.bin";
+
 impl Paths {
     /// Resolve the root directory and locate the subdirectories.
     ///
@@ -177,6 +182,27 @@ impl Paths {
         collect_map_names(&self.maps, &self.maps, &mut names);
         names.sort();
         names.into_iter().next()
+    }
+
+    /// Every `.map` under [`Paths::maps`], in the same lexicographic order [`Paths::default_map`]
+    /// picks the first of, as names relative to the maps directory.
+    ///
+    /// This is what the level picker lists: the engine has no chapter or area metadata, so the
+    /// maps directory *is* the level list, and the order is the one the default map follows.
+    pub fn map_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        collect_map_names(&self.maps, &self.maps, &mut names);
+        names.sort();
+        names
+    }
+
+    /// Full path of the engine save file (`saves/releste.bin` under the workspace root).
+    ///
+    /// The save is a small engine-native file (see [`crate::save`]); it lives in the
+    /// workspace rather than the OS save directory because the engine resolves every
+    /// runtime path relative to its own root (ROADMAP Appendix C).
+    pub fn save_file(&self) -> PathBuf {
+        self.root.join(SAVE_DIR_NAME).join(SAVE_FILE_NAME)
     }
 
     /// Full path of one atlas descriptor (the `.atlas` matches the directory name at its level).

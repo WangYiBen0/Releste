@@ -14,7 +14,8 @@
 //! The menu model itself lives in [`crate::ui::textmenu`].
 
 use super::stack::Surface;
-use super::textmenu::{Action, Item, Menu, MenuStack, Shake};
+use super::textmenu::{Action, Item, Menu, MenuStack, Outcome, Shake};
+use super::MenuSurface;
 
 /// The pause menu and the stack of menus opened from it.
 #[derive(Debug, Clone, PartialEq)]
@@ -128,7 +129,7 @@ impl PauseMenu {
 /// smooth-motion switch. The rest (rumble, grab mode, crouch-dash mode, key config,
 /// fullscreen, window scale, vsync, disable flashes, viewport, music/sfx volume, speedrun
 /// clock) are kept in vanilla's order but disabled.
-fn options_menu(invincible: bool) -> Menu {
+pub(crate) fn options_menu(invincible: bool) -> Menu {
     let mut menu = Menu::new();
     menu.add(Item::header("options"));
     menu.add(Item::sub_header("controls", false));
@@ -216,6 +217,40 @@ fn options_menu(invincible: bool) -> Menu {
     );
     menu
 }
+impl MenuSurface for PauseMenu {
+    fn items(&self) -> &[Item] {
+        self.items()
+    }
+
+    fn selected(&self) -> Option<usize> {
+        self.selected()
+    }
+
+    fn up(&mut self) {
+        self.up()
+    }
+
+    fn down(&mut self) {
+        self.down()
+    }
+
+    fn escape(&mut self) -> bool {
+        self.escape()
+    }
+
+    fn confirm(&mut self) -> Option<Outcome> {
+        self.confirm()
+    }
+
+    fn left(&mut self) -> Option<Outcome> {
+        self.left()
+    }
+
+    fn right(&mut self) -> Option<Outcome> {
+        self.right()
+    }
+}
+
 impl Surface for PauseMenu {
     fn captures_input(&self) -> bool {
         true
@@ -225,7 +260,11 @@ impl Surface for PauseMenu {
         true
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
+    fn as_menu(&self) -> Option<&dyn MenuSurface> {
+        Some(self)
+    }
+
+    fn as_menu_mut(&mut self) -> Option<&mut dyn MenuSurface> {
+        Some(self)
     }
 }

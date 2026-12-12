@@ -35,6 +35,9 @@ toml.workspace = true
 flume.workspace = true
 # Machine-readable output for `--trace` / `--script` / `--dump-map` (dev tools).
 serde_json.workspace = true
+# The engine save file is engine-native bincode (AGENTS.md 2), not a runtime format
+# the content pipeline produces.
+bincode.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 releste-audio = { path = "../audio", features = ["fmod"] }

@@ -114,8 +114,10 @@ Ordered by how quickly a player would notice, not by difficulty.
   `OnLeave` re-scan for a still-overlapping trigger is folded into the per-tick
   `camera_anchor_at` recomputation, which reaches the same result.
 - **Pause menu**: the model (rows, cursor) and the input stack match vanilla's
-  `TextMenu` + `Tags.PauseUpdate` split, but the list is only resume/quit; retry,
-  options, save-and-quit and the chapter-specific rows are not ported.
+  `TextMenu` + `Tags.PauseUpdate` split. Resume, options (screen shake, invincibility)
+  and save-and-quit are ported; retry, restart area and the chapter-specific rows are
+  not. The main menu and the level picker share the same `MenuSurface` drive
+  (`references/Celeste.exe.cs.d/Celeste/OuiMainMenu.cs:40-70`).
 - **`var_jump < 9`** approximates `varJumpTimer < 0.15f` (references/Celeste.exe.cs.d/Celeste/Player.cs:3411-3414) within
   one tick, because the port decrements the timer earlier in the tick.
 

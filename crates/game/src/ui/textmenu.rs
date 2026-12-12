@@ -86,6 +86,14 @@ pub enum Action {
     SetSmoothMotion(bool),
     /// Set the Invincible assist (vanilla `SaveData.Instance.Assists.Invincible`).
     SetInvincible(bool),
+    /// Start the current map (the main menu's climb button, vanilla `OuiMainMenu.OnBegin`).
+    Start,
+    /// Open the level select screen (vanilla `OuiMainMenu` -> `OuiChapterSelect`).
+    LevelSelect,
+    /// Load a specific map by name (a level-select row).
+    LoadMap(String),
+    /// Write the save file and quit (vanilla `OuiFileSelect` save + exit).
+    SaveQuit,
     /// Nothing the engine can do yet; the row stays visible but does nothing.
     Unsupported(&'static str),
 }
@@ -691,9 +699,5 @@ impl Surface for MenuStack {
 
     fn pauses_simulation(&self) -> bool {
         true
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
