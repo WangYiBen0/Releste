@@ -1135,15 +1135,42 @@ const AREA_DARKNESS_ALPHA: [f32; 11] = [
     0.05, // area_9  9-Core           (:694)
     0.05, // area_10 LostLevels      (:749)
 ];
+
+/// Per-area starting dash count (`PlayerInventory.Dashes`), keyed by the vanilla
+/// area id and in the same `Areas.Add` order as [`AREA_DARKNESS_ALPHA`].
+///
+/// The .bin map carries no dash count: it lives in `AreaData` / `PlayerInventory`.
+/// Vanilla assignments: `references/Celeste.exe.cs.d/Celeste/AreaData.cs:110`
+/// (Prologue, 0), :211 (OldSite, 1), :554/:570/:577/:614 (TheSummit, 2),
+/// :659/:673/:680 (Core, 2), :735 (Farewell, 1); the rest use Default (1).
+/// Checkpoint-specific overrides (e.g. CH6End at :482) are not represented in
+/// the converted map format yet.
+const AREA_MAX_DASHES: [u8; 11] = [
+    0, // area_0  0-Intro          (Prologue)
+    1, // area_1  1-ForsakenCity   (Default)
+    1, // area_2  2-OldSite        (OldSite)
+    1, // area_3  3-CelestialResort(Default)
+    1, // area_4  4-GoldenRidge    (Default)
+    1, // area_5  5-MirrorTemple   (Default)
+    1, // area_6  6-Reflection     (Default)
+    2, // area_7  7-Summit         (TheSummit)
+    2, // area_8  8-Epilogue       (TheSummit)
+    2, // area_9  9-Core           (Core)
+    1, // area_10 LostLevels      (Farewell)
+];
 fn convert_style(root: &MapBinElement, chapter: Option<usize>) -> MapStyle {
     // The darkness value comes from the area table, not from the map, so it is set even
     // when the map has no `<Style>` element at all.
     let darkness_alpha = chapter
         .and_then(|id| AREA_DARKNESS_ALPHA.get(id).copied())
         .unwrap_or(releste_map::DEFAULT_DARKNESS_ALPHA);
+    let max_dashes = chapter
+        .and_then(|id| AREA_MAX_DASHES.get(id).copied())
+        .unwrap_or(releste_map::DEFAULT_MAX_DASHES);
     let Some(style) = root.child("Style") else {
         return MapStyle {
             darkness_alpha,
+            max_dashes,
             ..MapStyle::default()
         };
     };
@@ -1167,6 +1194,7 @@ fn convert_style(root: &MapBinElement, chapter: Option<usize>) -> MapStyle {
 
     let mut out = MapStyle {
         darkness_alpha,
+        max_dashes,
         ..MapStyle::default()
     };
     if let Some(hex) = style.attr("color").and_then(BinValue::as_str) {

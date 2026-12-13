@@ -318,7 +318,10 @@ impl GameService {
         // Position = spawn anchor = hitbox bottom-center; our Player stores the hitbox
         // top-left -> top-left = anchor - (W/2, H) (hitbox 8x11, offset (-4,-11),
         // references/Celeste.exe.cs.d/Celeste/Player.cs:605).
-        let player = Player::new(session.spawn - Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H));
+        let player = Player::new_with_dashes(
+            session.spawn - Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H),
+            session.doc.style.max_dashes,
+        );
         let spawn_room = session.spawn_room.clone();
         let current_room = spawn_room.clone();
         // The initial camera placement is already clamped per vanilla (see `update_camera`).
@@ -397,7 +400,10 @@ impl GameService {
     /// derives from the session: the player at the new spawn, the static batch, the camera,
     /// the room and the trigger/transition bookkeeping.
     pub fn load_map(&mut self, session: Session, gpu: Option<&GpuRenderer>) {
-        let player = Player::new(session.spawn - Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H));
+        let player = Player::new_with_dashes(
+            session.spawn - Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H),
+            session.doc.style.max_dashes,
+        );
         let spawn_room = session.spawn_room.clone();
         let current_room = spawn_room.clone();
         let anchor = player.pos + Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H);
@@ -1254,6 +1260,11 @@ impl GameService {
         if patches.is_empty() {
             debug!(path = %path.display(), "reload produced no changes");
             return;
+        }
+        if self.session.doc.style.max_dashes != doc.style.max_dashes {
+            // The area inventory changed (e.g. a prologue map gaining a dash).
+            // Position/velocity are untouched; only the capacity and meter are refreshed.
+            self.player.set_max_dashes(doc.style.max_dashes);
         }
         let current_triggers_changed = patches.iter().any(|patch| {
             matches!(
@@ -2735,6 +2746,28 @@ mod tests {
             service.player.dashes, service.player.max_dashes,
             "crossing the seam refills the dash (OnTransition/RefillDash, references/Celeste.exe.cs.d/Celeste/Level.cs:1626/references/Celeste.exe.cs.d/Celeste/Player.cs:2295)"
         );
+    }
+
+    /// A map with `max_dashes = 0` (the 0-Intro prologue inventory) must not let the player dash.
+    #[test]
+    fn zero_dash_map_disables_dashing() {
+        let mut doc = seam_map();
+        doc.style.max_dashes = 0;
+        let session = Session::from_doc(doc, "test");
+        let service = GameService::new(session, None, None, None);
+        assert_eq!(service.player.max_dashes, 0);
+        assert_eq!(service.player.dashes, 0);
+        let input = crate::player::Input {
+            right: true,
+            dash: true,
+            ..Default::default()
+        };
+        let room = service.session.doc.rooms.first().unwrap().clone();
+        let mut p = service.player.clone();
+        for _ in 0..10 {
+            p.step(&input, std::slice::from_ref(&room));
+        }
+        assert_eq!(p.dashes, 0, "0-Intro must not dash");
     }
 
     /// The camera follow coefficient must be vanilla `1 - 0.01^dt` (~0.074/tick), not the old

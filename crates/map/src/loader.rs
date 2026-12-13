@@ -350,8 +350,40 @@ mod tests {
         save_map(&map, &path).expect("write");
         let bytes = std::fs::read(&path).expect("read back");
         let _ = std::fs::remove_dir_all(&dir);
-        let loaded = load_map_bytes(&bytes).expect("v6 must load");
+        let loaded = load_map_bytes(&bytes).expect("v7 must load");
         assert_eq!(loaded.style.darkness_alpha, 0.15);
+    }
+
+    /// E.11 (golden): a v6 file has no `max_dashes`, so the migration supplies
+    /// vanilla's default `PlayerInventory.Dashes = 1` rather than 0.
+    #[test]
+    fn v6_fixture_still_loads_and_migrates() {
+        let mut map = sample();
+        map.style.max_dashes = 2;
+        let bytes = fixtures::to_v6_bytes(&map);
+        let loaded = load_map_bytes(&bytes).expect("v6 must migrate");
+        assert_eq!(
+            loaded.style.max_dashes, 1,
+            "a v6 file predates the field, so it takes the vanilla default"
+        );
+        assert_eq!(loaded.area, map.area);
+        assert_eq!(loaded.load_seed, map.load_seed);
+        assert_eq!(loaded.rooms.len(), map.rooms.len());
+    }
+
+    /// A current (v7) file keeps its dash count across a write/read roundtrip.
+    #[test]
+    fn max_dashes_survives_a_roundtrip() {
+        let mut map = sample();
+        map.style.max_dashes = 2;
+        let dir = std::env::temp_dir().join(format!("releste-dashes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("dashes.map");
+        save_map(&map, &path).expect("write");
+        let bytes = std::fs::read(&path).expect("read back");
+        let _ = std::fs::remove_dir_all(&dir);
+        let loaded = load_map_bytes(&bytes).expect("v7 must load");
+        assert_eq!(loaded.style.max_dashes, 2);
     }
 
     /// E.11 (golden): a v4 file has no `load_seed`, so the migration supplies vanilla's

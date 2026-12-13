@@ -141,6 +141,13 @@ once per kind.
 
 ---
 
+## Per-area inventory
+
+| System | Status | Notes |
+|---|---|---|
+| Starting dash count | done | `MapStyle::max_dashes` (`.map` v7) carries the area's `PlayerInventory.Dashes` from conversion (`tools/content-pipeline/src/pipeline.rs`), and the player spawns/refills with it on load and hot reload (`Player::new_with_dashes` / `set_max_dashes`). 0 for 0-Intro, 2 for 7-Summit / 8-Epilogue / 9-Core, 1 elsewhere (`references/Celeste.exe.cs.d/Celeste/AreaData.cs`, `PlayerInventory.cs`); unit-tested for 0 and 2 dashes. Missing: checkpoint overrides (`CheckpointData.Inventory`, e.g. CH6End) and `dreamDash` / `noRefills` flags. |
+---
+
 ## Plugins
 
 Short answer to "which systems are not implemented as plugins": every system that

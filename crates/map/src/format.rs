@@ -64,7 +64,10 @@ pub const MAP_MAGIC: &[u8; 8] = b"RELMAP\x00\x00";
 ///
 /// v6: `MapStyle::darkness_alpha`, the area's lighting darkening
 /// (`references/Celeste.exe.cs.d/Celeste/AreaData.cs:46`).
-pub const MAP_VERSION: u32 = 6;
+///
+/// v7: `MapStyle::max_dashes`, the area's starting dash count
+/// (`references/Celeste.exe.cs.d/Celeste/PlayerInventory.cs:6-22`).
+pub const MAP_VERSION: u32 = 7;
 
 /// `MapStyle.darkness_alpha` default: vanilla `AreaData.DarknessAlpha = 0.05f`
 /// (`references/Celeste.exe.cs.d/Celeste/AreaData.cs:46`).
@@ -74,6 +77,16 @@ pub const DEFAULT_DARKNESS_ALPHA: f32 = 0.05;
 /// [`DEFAULT_DARKNESS_ALPHA`] so the value is written down once.
 fn default_darkness_alpha() -> f32 {
     DEFAULT_DARKNESS_ALPHA
+}
+
+/// `MapStyle.max_dashes` default: vanilla `PlayerInventory` default of 1 dash
+/// (`references/Celeste.exe.cs.d/Celeste/PlayerInventory.cs:6`).
+pub const DEFAULT_MAX_DASHES: u8 = 1;
+
+/// Serde default hook for [`MapStyle::max_dashes`]; delegates to
+/// [`DEFAULT_MAX_DASHES`] so the value is written down once.
+fn default_max_dashes() -> u8 {
+    DEFAULT_MAX_DASHES
 }
 
 /// Complete structure of a `.map` file.
@@ -103,7 +116,7 @@ pub struct MapDocument {
 }
 
 /// Style of a single map (from the vanilla `<Style>` element in `MapData`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapStyle {
     /// Clear color (RGB).
     ///
@@ -120,12 +133,32 @@ pub struct MapStyle {
     /// 0.05 the vanilla field defaults to, so a map without the value is not pitch black.
     #[serde(default = "default_darkness_alpha")]
     pub darkness_alpha: f32,
+    /// Number of dashes the player starts with on each spawn in this area
+    /// (vanilla `PlayerInventory.Dashes`,
+    /// `references/Celeste.exe.cs.d/Celeste/PlayerInventory.cs:6-22`).
+    ///
+    /// 0 for the prologue (0-Intro), 2 for The Summit / Core. The default is
+    /// the vanilla 1 so a map without the value behaves as before.
+    #[serde(default = "default_max_dashes")]
+    pub max_dashes: u8,
     /// Backgrounds drawn **before** the world (vanilla `<Backgrounds>`).
     #[serde(default)]
     pub backgrounds: Vec<Backdrop>,
     /// Foregrounds drawn **after** the world (vanilla `<Foregrounds>`).
     #[serde(default)]
     pub foregrounds: Vec<Backdrop>,
+}
+
+impl Default for MapStyle {
+    fn default() -> Self {
+        Self {
+            background_color: [0; 3],
+            darkness_alpha: DEFAULT_DARKNESS_ALPHA,
+            max_dashes: DEFAULT_MAX_DASHES,
+            backgrounds: Vec::new(),
+            foregrounds: Vec::new(),
+        }
+    }
 }
 
 /// One background / foreground layer.

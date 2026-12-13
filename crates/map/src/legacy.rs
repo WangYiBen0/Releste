@@ -13,6 +13,8 @@
 //!   (`instantIn` / `instantOut`) were introduced;
 //! - [`v3`] -- the version before the room camera offset (`cameraOffsetX` / `cameraOffsetY`),
 //!   `disableDownTransition` and trigger nodes were introduced.
+//! - [`v5`] -- the version before `MapStyle::darkness_alpha` was introduced.
+//! - [`v6`] -- the version before `MapStyle::max_dashes` was introduced.
 
 use serde::{Deserialize, Serialize};
 
@@ -560,6 +562,52 @@ pub mod v5 {
     }
 }
 
+/// The on-disk structure when `MAP_VERSION == 6` (used only to decode old files).
+///
+/// v6 -> v7 appended `max_dashes` to `MapStyle`, so that struct needs its own frozen
+/// copy here. Everything else is byte for byte identical to `crate::format` and is
+/// aliased.
+pub mod v6 {
+    use super::*;
+
+    pub use releste_world::EntityData;
+    pub type RectDef = crate::format::RectDef;
+    pub type Tileset = crate::format::Tileset;
+    pub type Decal = crate::format::Decal;
+    pub type SyncRule = crate::format::SyncRule;
+    pub type SyncMode = crate::format::SyncMode;
+    pub type Backdrop = crate::format::Backdrop;
+    pub type Room = crate::format::Room;
+    pub type TriggerData = crate::format::TriggerData;
+
+    /// The v6 map style: v7 minus `max_dashes`.
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct MapStyle {
+        pub background_color: [u8; 3],
+        pub darkness_alpha: f32,
+        pub backgrounds: Vec<Backdrop>,
+        pub foregrounds: Vec<Backdrop>,
+    }
+
+    /// The v6 map document: identical to the current one apart from the style.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct MapDocument {
+        pub area: String,
+        pub rooms: Vec<Room>,
+        pub sync_rules: Vec<SyncRule>,
+        pub style: MapStyle,
+        pub load_seed: i32,
+    }
+
+    /// On-disk format with the version header.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct MapDisk {
+        pub magic: [u8; 8],
+        pub version: u32,
+        pub document: MapDocument,
+    }
+}
+
 pub mod v4 {
     use super::*;
 
@@ -667,14 +715,35 @@ pub fn migrate_v4_to_v5(doc: v4::MapDocument) -> v5::MapDocument {
 /// A v5 file predates the area lighting value, so it takes vanilla's default
 /// `AreaData.DarknessAlpha = 0.05f` (`references/Celeste.exe.cs.d/Celeste/AreaData.cs:46`) rather
 /// than 0 (which would mean "no darkening at all, only the lights").
-pub fn migrate_v5_to_v6(doc: v5::MapDocument) -> crate::format::MapDocument {
+pub fn migrate_v5_to_v6(doc: v5::MapDocument) -> v6::MapDocument {
+    v6::MapDocument {
+        area: doc.area,
+        rooms: doc.rooms,
+        sync_rules: doc.sync_rules,
+        style: v6::MapStyle {
+            background_color: doc.style.background_color,
+            darkness_alpha: crate::format::DEFAULT_DARKNESS_ALPHA,
+            backgrounds: doc.style.backgrounds,
+            foregrounds: doc.style.foregrounds,
+        },
+        load_seed: doc.load_seed,
+    }
+}
+
+/// v6 -> v7: `MapStyle::max_dashes` appears.
+///
+/// A v6 file predates the per-area dash count, so it takes vanilla's default
+/// `PlayerInventory` count of 1 dash (`references/Celeste.exe.cs.d/Celeste/PlayerInventory.cs:6`)
+/// rather than 0 (which would mean "no dash at all").
+pub fn migrate_v6_to_v7(doc: v6::MapDocument) -> crate::format::MapDocument {
     crate::format::MapDocument {
         area: doc.area,
         rooms: doc.rooms,
         sync_rules: doc.sync_rules,
         style: crate::format::MapStyle {
             background_color: doc.style.background_color,
-            darkness_alpha: crate::format::DEFAULT_DARKNESS_ALPHA,
+            darkness_alpha: doc.style.darkness_alpha,
+            max_dashes: crate::format::DEFAULT_MAX_DASHES,
             backgrounds: doc.style.backgrounds,
             foregrounds: doc.style.foregrounds,
         },
@@ -729,8 +798,8 @@ pub fn migrate(version: u32, bytes: &[u8]) -> Result<crate::format::MapDocument,
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v5_to_v6(migrate_v4_to_v5(migrate_v3_to_v4(
-                migrate_v2_to_v3(migrate_v1_to_v2(disk.document)),
+            Ok(migrate_v6_to_v7(migrate_v5_to_v6(migrate_v4_to_v5(
+                migrate_v3_to_v4(migrate_v2_to_v3(migrate_v1_to_v2(disk.document))),
             ))))
         }
         2 => {
@@ -738,8 +807,8 @@ pub fn migrate(version: u32, bytes: &[u8]) -> Result<crate::format::MapDocument,
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v5_to_v6(migrate_v4_to_v5(migrate_v3_to_v4(
-                migrate_v2_to_v3(disk.document),
+            Ok(migrate_v6_to_v7(migrate_v5_to_v6(migrate_v4_to_v5(
+                migrate_v3_to_v4(migrate_v2_to_v3(disk.document)),
             ))))
         }
         3 => {
@@ -747,8 +816,8 @@ pub fn migrate(version: u32, bytes: &[u8]) -> Result<crate::format::MapDocument,
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v5_to_v6(migrate_v4_to_v5(migrate_v3_to_v4(
-                disk.document,
+            Ok(migrate_v6_to_v7(migrate_v5_to_v6(migrate_v4_to_v5(
+                migrate_v3_to_v4(disk.document),
             ))))
         }
         4 => {
@@ -756,14 +825,23 @@ pub fn migrate(version: u32, bytes: &[u8]) -> Result<crate::format::MapDocument,
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v5_to_v6(migrate_v4_to_v5(disk.document)))
+            Ok(migrate_v6_to_v7(migrate_v5_to_v6(migrate_v4_to_v5(
+                disk.document,
+            ))))
         }
         5 => {
             let disk: v5::MapDisk = bincode::deserialize(bytes).map_err(crate::MapError::Parse)?;
             if disk.magic != *crate::format::MAP_MAGIC {
                 return Err(crate::MapError::InvalidMagic);
             }
-            Ok(migrate_v5_to_v6(disk.document))
+            Ok(migrate_v6_to_v7(migrate_v5_to_v6(disk.document)))
+        }
+        6 => {
+            let disk: v6::MapDisk = bincode::deserialize(bytes).map_err(crate::MapError::Parse)?;
+            if disk.magic != *crate::format::MAP_MAGIC {
+                return Err(crate::MapError::InvalidMagic);
+            }
+            Ok(migrate_v6_to_v7(disk.document))
         }
         v => Err(crate::MapError::UnsupportedVersion { found: v }),
     }
@@ -958,6 +1036,28 @@ pub mod fixtures {
                 foregrounds: doc.style.foregrounds.clone(),
             },
         }
+    }
+
+    /// Drop `max_dashes` from the current document to get its v6 form, and write it
+    /// as on-disk bytes -- the golden fixture for the v7 migration.
+    pub fn to_v6_bytes(doc: &Current) -> Vec<u8> {
+        let disk = v6::MapDisk {
+            magic: *crate::format::MAP_MAGIC,
+            version: 6,
+            document: v6::MapDocument {
+                area: doc.area.clone(),
+                rooms: doc.rooms.clone(),
+                sync_rules: doc.sync_rules.clone(),
+                style: v6::MapStyle {
+                    background_color: doc.style.background_color,
+                    darkness_alpha: doc.style.darkness_alpha,
+                    backgrounds: doc.style.backgrounds.clone(),
+                    foregrounds: doc.style.foregrounds.clone(),
+                },
+                load_seed: doc.load_seed,
+            },
+        };
+        bincode::serialize(&disk).expect("v6 fixture must serialize")
     }
 
     /// Drop `darkness_alpha` from the current document to get its v5 form, and write it

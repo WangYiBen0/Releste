@@ -572,7 +572,19 @@ const RESPAWN_DURATION: f32 = 0.6;
 
 impl Player {
     /// Spawn the player at `pos` (world coordinates, hitbox top-left).
+    #[cfg(test)]
     pub fn new(pos: Vec2) -> Self {
+        Self::new_with_dashes(pos, 1)
+    }
+
+    /// Spawn the player with an explicit dash capacity (`PlayerInventory.Dashes`).
+    ///
+    /// Vanilla `Player.Dashes` and `MaxDashes` come from the area's inventory
+    /// (`references/Celeste.exe.cs.d/Celeste/Player.cs:605-616`,
+    /// `references/Celeste.exe.cs.d/Celeste/Session.cs:183`); the map carries
+    /// that value in `MapStyle::max_dashes`.
+    pub fn new_with_dashes(pos: Vec2, max_dashes: u8) -> Self {
+        let max_dashes = max_dashes.min(2);
         Player {
             pos,
             prev_pos: pos,
@@ -586,9 +598,9 @@ impl Player {
             var_jump: 0,
             auto_jump: false,
             auto_jump_timer: 0,
-            dashes: 1,
-            max_dashes: 1,
-            last_dashes: 1,
+            dashes: max_dashes,
+            max_dashes,
+            last_dashes: max_dashes,
             hair_flash: 0,
             hair_color_current: crate::sprites::hair_color::NORMAL,
             hair_nodes: [Vec2::ZERO; crate::sprites::HAIR_MAX],
@@ -647,6 +659,18 @@ impl Player {
             respawn_at: None,
             invincible: false,
         }
+    }
+
+    /// Change the dash capacity after a map hot reload, preserving the player's
+    /// position, velocity and state (AGENTS.md 4.3). Vanilla initializes
+    /// `Dashes = MaxDashes` whenever the inventory is applied
+    /// (`references/Celeste.exe.cs.d/Celeste/Session.cs:183`), so a changed
+    /// capacity refills the dash meter.
+    pub fn set_max_dashes(&mut self, max_dashes: u8) {
+        let max_dashes = max_dashes.min(2);
+        self.max_dashes = max_dashes;
+        self.dashes = max_dashes;
+        self.last_dashes = max_dashes;
     }
 
     /// Advance one fixed tick. Room identity (title bar / camera / hot-reload checks)
@@ -3109,6 +3133,19 @@ mod tests {
         assert_eq!(i.axis_x(), -Fx::one());
         i.right = true;
         assert_eq!(i.axis_x(), Fx::zero());
+    }
+
+    #[test]
+    fn map_dash_capacity_initializes_and_refills_the_meter() {
+        let p = Player::new_with_dashes(Vec2::ZERO, 0);
+        assert_eq!((p.dashes, p.max_dashes), (0, 0));
+        let mut p = Player::new_with_dashes(Vec2::ZERO, 2);
+        assert_eq!((p.dashes, p.max_dashes), (2, 2));
+        p.dashes = 1;
+        p.set_max_dashes(0);
+        assert_eq!((p.dashes, p.max_dashes), (0, 0));
+        p.set_max_dashes(2);
+        assert_eq!((p.dashes, p.max_dashes), (2, 2));
     }
 
     #[test]
