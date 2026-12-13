@@ -9,7 +9,7 @@ use std::path::Path;
 
 use releste_map::{AnimatedTileDef, AnimatedTilesDoc};
 
-use crate::xml::{attribute, XmlError};
+use crate::xml::{XmlError, attribute};
 
 /// Parse XML text into animated tile overlay definitions.
 pub fn from_xml(xml: &str) -> Result<AnimatedTilesDoc, XmlError> {

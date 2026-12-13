@@ -86,7 +86,7 @@ fn main() -> ExitCode {
 
 /// Pure-logic self-check: drives a full handshake + avatar relay + disconnect.
 fn selftest() -> anyhow::Result<()> {
-    use releste_net_client::protocol::{AvatarState, Down, Up, PROTOCOL_VERSION};
+    use releste_net_client::protocol::{AvatarState, Down, PROTOCOL_VERSION, Up};
 
     let mut relay = Relay::new();
     let a = relay.on_connect();

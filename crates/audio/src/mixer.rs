@@ -16,8 +16,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::command::{AudioRequest, Bus, SoundHandle, SoundPriority};
 use crate::AudioError;
+use crate::command::{AudioRequest, Bus, SoundHandle, SoundPriority};
 
 /// .NET OrdinalIgnoreCase uses invariant simple uppercase mappings, not full
 /// case folding. Iterate over scalar values so supplementary-plane simple case
@@ -65,11 +65,7 @@ fn ordinal_simple_uppercase(c: char) -> char {
         _ => {
             let mut uppercase = c.to_uppercase();
             let first = uppercase.next().unwrap_or(c);
-            if uppercase.next().is_none() {
-                first
-            } else {
-                c
-            }
+            if uppercase.next().is_none() { first } else { c }
         }
     }
 }
@@ -339,10 +335,10 @@ impl Mixer {
                 // An equivalent current path is a no-op, including its handle,
                 // instance volume, playback position, and fade state.
                 // references/Celeste.exe.cs.d/Celeste/Audio.cs:603 `else if (!CurrentMusic.Equals(path, StringComparison.OrdinalIgnoreCase))`
-                if let (Some(handle), Some(current)) = (self.music, self.music_event.as_deref()) {
-                    if ordinal_ignore_case_eq(current, &event) {
-                        return Ok(SoundHandle(handle));
-                    }
+                if let (Some(handle), Some(current)) = (self.music, self.music_event.as_deref())
+                    && ordinal_ignore_case_eq(current, &event)
+                {
+                    return Ok(SoundHandle(handle));
                 }
 
                 // A different path stops the previous track first and forwards
@@ -372,10 +368,9 @@ impl Mixer {
                 // references/Celeste.exe.cs.d/Celeste/Audio.cs:625 `else if (!GetEventName(currentAmbientEvent).Equals(path, StringComparison.OrdinalIgnoreCase))`
                 if let (Some(handle), Some(current)) =
                     (self.ambience, self.ambience_event.as_deref())
+                    && ordinal_ignore_case_eq(current, &event)
                 {
-                    if ordinal_ignore_case_eq(current, &event) {
-                        return Ok(SoundHandle(handle));
-                    }
+                    return Ok(SoundHandle(handle));
                 }
 
                 // Vanilla's replacement uses Stop's default allowFadeOut=true.
@@ -494,17 +489,17 @@ impl Mixer {
 
         // The music and the ambience are single long-lived instances; forget
         // them once the backend says they are no longer playing.
-        if let Some(handle) = self.music {
-            if !self.backend.is_playing(handle) {
-                self.music = None;
-                self.music_event = None;
-            }
+        if let Some(handle) = self.music
+            && !self.backend.is_playing(handle)
+        {
+            self.music = None;
+            self.music_event = None;
         }
-        if let Some(handle) = self.ambience {
-            if !self.backend.is_playing(handle) {
-                self.ambience = None;
-                self.ambience_event = None;
-            }
+        if let Some(handle) = self.ambience
+            && !self.backend.is_playing(handle)
+        {
+            self.ambience = None;
+            self.ambience_event = None;
         }
 
         self.stats.active = self.voices.len();

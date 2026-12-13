@@ -206,17 +206,17 @@ pub fn read_csv_int_with_tricks(list: &str) -> Vec<usize> {
         if piece.is_empty() {
             continue;
         }
-        if let Some((a, b)) = piece.split_once('-') {
-            if let (Ok(a), Ok(b)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>()) {
-                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                out.extend((lo..=hi).map(|v| v.max(0) as usize));
-                continue;
-            }
+        if let Some((a, b)) = piece.split_once('-')
+            && let (Ok(a), Ok(b)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>())
+        {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            out.extend((lo..=hi).map(|v| v.max(0) as usize));
+            continue;
         }
-        if let Ok(v) = piece.parse::<i64>() {
-            if v >= 0 {
-                out.push(v as usize);
-            }
+        if let Ok(v) = piece.parse::<i64>()
+            && v >= 0
+        {
+            out.push(v as usize);
         }
     }
     out

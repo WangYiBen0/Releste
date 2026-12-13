@@ -12,7 +12,7 @@ use std::path::Path;
 
 use releste_map::{MaskEntry, TilesetDef, TilesetsDoc};
 
-use crate::xml::{parse_tilesets, XmlError};
+use crate::xml::{XmlError, parse_tilesets};
 
 /// Parse XML text -> all tileset definitions (including `copy` inheritance).
 pub fn from_xml(xml: &str) -> Result<TilesetsDoc, XmlError> {
@@ -40,12 +40,12 @@ pub fn from_xml(xml: &str) -> Result<TilesetsDoc, XmlError> {
         // references/Celeste.exe.cs.d/Celeste/Autotiler.cs:88-96 `ReadInto(terrainType, tileset, item);`
         // references/Celeste.exe.cs.d/Celeste/Autotiler.cs:125-132 `tiles = data.Center;`
         // references/Celeste.exe.cs.d/Celeste/Autotiler.cs:156-164 `tiles.Textures.Add(item);`
-        if let Some(copy_id) = element.copy.as_deref() {
-            if let Some(parent) = tilesets.get(copy_id) {
-                masks.extend(parent.masks.iter().cloned());
-                center.extend(parent.center.iter().copied());
-                padding.extend(parent.padding.iter().copied());
-            }
+        if let Some(copy_id) = element.copy.as_deref()
+            && let Some(parent) = tilesets.get(copy_id)
+        {
+            masks.extend(parent.masks.iter().cloned());
+            center.extend(parent.center.iter().copied());
+            padding.extend(parent.padding.iter().copied());
         }
 
         // Ascending wildcard count (most specific matches first), matching vanilla `Masked.Sort`.

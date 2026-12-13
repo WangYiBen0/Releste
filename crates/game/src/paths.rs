@@ -286,10 +286,10 @@ fn collect_map_names(dir: &Path, base: &Path, out: &mut Vec<String>) {
         let path = entry.path();
         if path.is_dir() {
             collect_map_names(&path, base, out);
-        } else if is_map(&path) {
-            if let Ok(rel) = path.strip_prefix(base) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-            }
+        } else if is_map(&path)
+            && let Ok(rel) = path.strip_prefix(base)
+        {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
         }
     }
 }

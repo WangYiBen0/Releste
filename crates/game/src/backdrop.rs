@@ -332,11 +332,12 @@ mod tests {
             assert_eq!(a.particles[i].y, b.particles[i].y);
             assert_eq!(a.particles[i].speed, b.particles[i].speed);
         }
-        assert!(a
-            .particles
-            .iter()
-            .zip(&c.particles)
-            .any(|(l, r)| l.x != r.x));
+        assert!(
+            a.particles
+                .iter()
+                .zip(&c.particles)
+                .any(|(l, r)| l.x != r.x)
+        );
         // Seeds are drawn from the slot, so neighbouring slots differ too.
         c.update(true, DT);
         assert!(c.particles[0].x != a.particles[0].x);

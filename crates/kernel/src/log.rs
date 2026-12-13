@@ -17,12 +17,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::Layer;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::Layer;
 
 /// TRACE -- purple.
 const C_TRACE: &str = "\x1b[35m";
@@ -538,14 +538,14 @@ fn env_filter(directive: &str) -> tracing_subscriber::EnvFilter {
 /// A file that cannot be opened is reported on stderr and the run continues with console logging only:
 /// losing the log is not a reason to refuse to start.
 fn open_log_file(file: &LogFile) -> Option<std::fs::File> {
-    if let Some(parent) = file.path.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            eprintln!(
-                "warning: cannot create the log directory {}: {e}",
-                parent.display()
-            );
-            return None;
-        }
+    if let Some(parent) = file.path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        eprintln!(
+            "warning: cannot create the log directory {}: {e}",
+            parent.display()
+        );
+        return None;
     }
     if let Err(e) = file.rotate() {
         eprintln!(

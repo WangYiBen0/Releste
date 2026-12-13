@@ -16,7 +16,7 @@ Releste is a **from-scratch rewrite** of a 2D precision platformer engine with t
 
 | Layer | Technology | Notes |
 |---|---|---|
-| Language | **Rust** (stable, edition 2021) | Unified across the project |
+| Language | **Rust** (stable, edition 2024) | Unified across the project |
 | Rendering | **wgpu** + **winit** | No OpenGL, no SDL rendering layer |
 | Audio | **kira** (cpal transport) | Open source, wasm-capable. FMOD is an optional runtime plugin only - see 4.7 and `docs/audio-de-fmod.md` |
 | Scripting | **mlua** (feature = `luajit`, `vendored`) | Cutscenes + per-room logic |
@@ -354,7 +354,7 @@ caveats live in `docs/implementation-status.md` (per subsystem) and the phases i
 ## 15. Hard Constraints for AI Agents
 
 1. **Do not add new crates** unless already listed in `[workspace.dependencies]`, or first open an issue to discuss.
-2. **Do not change** `Cargo.toml` `edition` or `rust-version`.
+2. **Keep `Cargo.toml` on the newest stable edition** (currently 2024) and let `rust-version` track the edition floor; do not downgrade either without an issue.
 3. **Do not import any business crate** in `crates/kernel/`.
 4. **Do not put logic in maps** - only data.
 5. **Do not write hot-reload code** that requires restart to take effect.

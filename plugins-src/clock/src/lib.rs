@@ -87,7 +87,7 @@ static VTABLE: VTable = VTable(PluginV1 {
 static API: AtomicPtr<HostApi> = AtomicPtr::new(std::ptr::null_mut());
 
 /// The single symbol the host looks for (`releste_plugin_host::abi::ENTRY_SYMBOL`).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn releste_plugin_v1() -> *const PluginV1 {
     &VTABLE.0
 }
@@ -98,24 +98,26 @@ unsafe extern "C" fn load(api: *const HostApi) -> i32 {
         return 1;
     }
     API.store(api.cast_mut(), Ordering::Release);
-    say(level::INFO, "clock: loaded");
+    unsafe { say(level::INFO, "clock: loaded") };
     0
 }
 
 /// Once per tick; reports once per second.
 unsafe extern "C" fn tick(frame: u64) -> i32 {
     if frame % TICKS_PER_SECOND == 0 {
-        say(
-            level::INFO,
-            &format!("clock: {}s of game time", frame / TICKS_PER_SECOND),
-        );
+        unsafe {
+            say(
+                level::INFO,
+                &format!("clock: {}s of game time", frame / TICKS_PER_SECOND),
+            )
+        };
     }
     0
 }
 
 /// Unload boundary: say goodbye, then forget the api.
 unsafe extern "C" fn unload(_api: *const HostApi) -> i32 {
-    say(level::INFO, "clock: unloaded");
+    unsafe { say(level::INFO, "clock: unloaded") };
     API.store(std::ptr::null_mut(), Ordering::Release);
     0
 }
@@ -130,9 +132,10 @@ unsafe fn say(level: u32, message: &str) {
     if api.is_null() {
         return;
     }
-    let api = &*api;
+    // SAFETY: the host guarantees the pointer stays valid while loaded.
+    let api = unsafe { &*api };
     let Ok(message) = CString::new(message) else {
         return;
     };
-    (api.log)(api.user_data, level, message.as_ptr());
+    unsafe { (api.log)(api.user_data, level, message.as_ptr()) };
 }

@@ -24,7 +24,7 @@ use winit::window::{Window, WindowId};
 use crate::paths::Paths;
 use crate::player::Input;
 use crate::save::SaveManager;
-use crate::service::{boot_audio, boot_plugins, watch_maps, GameService};
+use crate::service::{GameService, boot_audio, boot_plugins, watch_maps};
 use crate::session::Session;
 
 /// At most 8 catch-up ticks in a row, after which the backlog is dropped (avoiding spiral of death).
@@ -583,11 +583,11 @@ impl GameApp {
         match Session::load_with_skin(map, self.skin_override.as_deref(), &self.paths) {
             Ok(session) => {
                 let gpu = self.gpu.as_ref();
-                if let Some(kernel) = self.kernel.as_mut() {
-                    if let Some(service) = kernel.resolve_mut::<GameService>() {
-                        service.load_map(session, gpu);
-                        service.skin = self.skin.clone();
-                    }
+                if let Some(kernel) = self.kernel.as_mut()
+                    && let Some(service) = kernel.resolve_mut::<GameService>()
+                {
+                    service.load_map(session, gpu);
+                    service.skin = self.skin.clone();
                 }
                 self.map_name = map.to_string();
                 self.save.set_last_map(map);
@@ -675,15 +675,15 @@ impl GameApp {
     fn apply_console_action(&mut self, action: crate::console::Action) -> String {
         debug!(?action, "console action applied");
         let mut lines: Vec<String> = Vec::new();
-        if let Some(on) = action.overlay {
-            if let Some(service) = self.service_mut() {
-                service.debug_open = on;
-            }
+        if let Some(on) = action.overlay
+            && let Some(service) = self.service_mut()
+        {
+            service.debug_open = on;
         }
-        if let Some(on) = action.pause {
-            if let Some(service) = self.service_mut() {
-                service.paused = on;
-            }
+        if let Some(on) = action.pause
+            && let Some(service) = self.service_mut()
+        {
+            service.paused = on;
         }
         if let Some(ticks) = action.step {
             // Stepping only means anything while paused: it advances the world without
@@ -700,30 +700,28 @@ impl GameApp {
             self.time_rate = rate;
             lines.push(format!("time rate {rate}"));
         }
-        if let Some((bus, volume)) = action.bus_volume {
-            if let Some(service) = self.service_mut() {
-                if let Some(audio) = service.audio.as_mut() {
-                    let request = releste_audio::AudioRequest::SetBusVolume { bus, volume };
-                    if let Err(error) = audio.request(request) {
-                        warn!(%error, "failed to set the bus volume");
-                    }
-                }
+        if let Some((bus, volume)) = action.bus_volume
+            && let Some(service) = self.service_mut()
+            && let Some(audio) = service.audio.as_mut()
+        {
+            let request = releste_audio::AudioRequest::SetBusVolume { bus, volume };
+            if let Err(error) = audio.request(request) {
+                warn!(%error, "failed to set the bus volume");
             }
         }
-        if let Some(track) = action.play_music {
-            if let Some(service) = self.service_mut() {
-                if let Some(audio) = service.audio.as_mut() {
-                    let request = releste_audio::AudioRequest::play_music(track, 1.0);
-                    if let Err(error) = audio.request(request) {
-                        warn!(%error, "failed to play the music track");
-                    }
-                }
+        if let Some(track) = action.play_music
+            && let Some(service) = self.service_mut()
+            && let Some(audio) = service.audio.as_mut()
+        {
+            let request = releste_audio::AudioRequest::play_music(track, 1.0);
+            if let Err(error) = audio.request(request) {
+                warn!(%error, "failed to play the music track");
             }
         }
-        if action.bounce {
-            if let Some(service) = self.service_mut() {
-                service.bounce_player();
-            }
+        if action.bounce
+            && let Some(service) = self.service_mut()
+        {
+            service.bounce_player();
         }
         if let Some(text) = action.say {
             lines.push(text);
@@ -1029,12 +1027,12 @@ impl GameApp {
             );
         }
         self.settings = settings;
-        if let Some(kernel) = self.kernel.as_mut() {
-            if let Some(service) = kernel.resolve_mut::<GameService>() {
-                service.smooth_motion = self.settings.smooth_motion;
-                service.screen_shake = self.settings.screen_shake;
-                service.invincible = self.settings.invincible;
-            }
+        if let Some(kernel) = self.kernel.as_mut()
+            && let Some(service) = kernel.resolve_mut::<GameService>()
+        {
+            service.smooth_motion = self.settings.smooth_motion;
+            service.screen_shake = self.settings.screen_shake;
+            service.invincible = self.settings.invincible;
         }
         let wanted = resolve_skin(&self.settings.skin, self.skin_override.as_deref());
         if wanted == self.skin {
@@ -1101,10 +1099,10 @@ impl GameApp {
             }
         }
         // Input is written into the service before the tick, ensuring this frame's tick uses the latest keys.
-        if let Some(kernel) = self.kernel.as_mut() {
-            if let Some(service) = kernel.resolve_mut::<GameService>() {
-                service.input = self.keys;
-            }
+        if let Some(kernel) = self.kernel.as_mut()
+            && let Some(service) = kernel.resolve_mut::<GameService>()
+        {
+            service.input = self.keys;
         }
 
         // Deaths are counted in the service; the delta is folded into the save so the
@@ -1144,10 +1142,10 @@ impl GameApp {
             .as_ref()
             .and_then(|k| k.resolve::<GameService>())
             .map(|service| service.deaths);
-        if let Some(deaths) = deaths_now {
-            if deaths > deaths_before {
-                self.save.add_deaths(deaths - deaths_before);
-            }
+        if let Some(deaths) = deaths_now
+            && deaths > deaths_before
+        {
+            self.save.add_deaths(deaths - deaths_before);
         }
 
         self.alpha = (self.accumulator.as_secs_f64() / step.as_secs_f64()).clamp(0.0, 1.0) as f32;
@@ -1291,11 +1289,11 @@ fn settings_files_with_existing_parents(files: Vec<PathBuf>) -> Vec<PathBuf> {
 
 /// Write compact RGBA8 pixels as a PNG; create the parent directory if it is missing.
 fn save_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create {}", parent.display()))?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
     }
     let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())
         .ok_or_else(|| anyhow::anyhow!("pixel buffer does not match {width}x{height}x4"))?;

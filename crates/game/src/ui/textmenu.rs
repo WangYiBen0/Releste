@@ -497,10 +497,10 @@ impl Menu {
                     return None;
                 }
                 let next = 1 - index;
-                if let Some(item) = self.items.get_mut(index) {
-                    if let Kind::Option { index: slot, .. } = &mut item.kind {
-                        *slot = next;
-                    }
+                if let Some(item) = self.items.get_mut(index)
+                    && let Kind::Option { index: slot, .. } = &mut item.kind
+                {
+                    *slot = next;
                 }
                 Some(Outcome {
                     action: action.map(|a| a.with_option_index(next)),
@@ -549,10 +549,10 @@ impl Menu {
         if next == current {
             return None;
         }
-        if let Some(item) = self.items.get_mut(index) {
-            if let Kind::Option { index: slot, .. } = &mut item.kind {
-                *slot = next;
-            }
+        if let Some(item) = self.items.get_mut(index)
+            && let Kind::Option { index: slot, .. } = &mut item.kind
+        {
+            *slot = next;
         }
         Some(Outcome {
             action: action.map(|a| a.with_option_index(next)),

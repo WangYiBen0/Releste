@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use releste_editor::l10n::{discover, Locale, Localizer, CATALOG_FILE, SOURCE_LOCALE};
+use releste_editor::l10n::{CATALOG_FILE, Locale, Localizer, SOURCE_LOCALE, discover};
 
 /// The repository's locales/ directory.
 fn catalog_root() -> PathBuf {

@@ -262,7 +262,7 @@ impl Catalog {
                         "`editor` must be a table, found {} (see docs/i18n.md)",
                         other.type_str()
                     )),
-                })
+                });
             }
             None => match value {
                 toml::Value::Table(t) => t,
@@ -384,10 +384,10 @@ impl Localizer {
     ///
     /// Order: requested locale -> `en_US` -> the key itself (docs/i18n.md 4).
     pub fn lookup<'a>(&'a self, key: &'a str) -> &'a str {
-        if let Some(c) = &self.requested_catalog {
-            if let Some(v) = c.get(key) {
-                return v;
-            }
+        if let Some(c) = &self.requested_catalog
+            && let Some(v) = c.get(key)
+        {
+            return v;
         }
         if let Some(v) = self.source.get(key) {
             return v;
@@ -542,16 +542,16 @@ fn holds_a_catalog(dir: &Path) -> bool {
 fn catalog_root_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
 
-    if let Ok(dir) = std::env::var("RELESTE_LOCALE_DIR") {
-        if !dir.is_empty() {
-            out.push(PathBuf::from(dir));
-        }
+    if let Ok(dir) = std::env::var("RELESTE_LOCALE_DIR")
+        && !dir.is_empty()
+    {
+        out.push(PathBuf::from(dir));
     }
 
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            out.push(parent.join("locales"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        out.push(parent.join("locales"));
     }
 
     out.push(PathBuf::from("locales"));

@@ -30,7 +30,7 @@ pub mod manifest;
 pub mod registry;
 pub mod scope;
 
-pub use abi::{HostApi, LogLevel, PluginV1, ABI_VERSION, ENTRY_SYMBOL};
+pub use abi::{ABI_VERSION, ENTRY_SYMBOL, HostApi, LogLevel, PluginV1};
 pub use fiber::{Fiber, FiberState};
 pub use host::{HostError, PluginHost, ScanEntry};
 pub use manifest::{LoadMode, Manifest, ManifestError};

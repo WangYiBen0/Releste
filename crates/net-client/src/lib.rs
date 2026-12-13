@@ -23,7 +23,7 @@ mod client;
 pub use carry::{CarryLink, CarryState};
 pub use client::{NetClient, NetClientConfig, NetError};
 pub use protocol::{
-    AvatarState, CarryMode, Down, PlayerId, SyncEvent, SyncPayload, Up, PROTOCOL_VERSION,
+    AvatarState, CarryMode, Down, PROTOCOL_VERSION, PlayerId, SyncEvent, SyncPayload, Up,
 };
 pub use session::{RemotePlayer, Session, SyncChannel};
 pub use transport::{Transport, TransportEvent};

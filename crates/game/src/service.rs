@@ -14,11 +14,11 @@ use releste_kernel::{Context, FrameId, Service, ServiceId};
 use releste_math::{Fx, Vec2};
 use releste_plugin_host::PluginHost;
 use releste_reload::FileWatcher;
-use releste_render::{Camera, GpuRenderer, SpriteBatch, SpriteDraw, BASE_HEIGHT, BASE_WIDTH};
+use releste_render::{BASE_HEIGHT, BASE_WIDTH, Camera, GpuRenderer, SpriteBatch, SpriteDraw};
 use tracing::{debug, info, warn};
 
 use crate::paths::Paths;
-use crate::player::{Input, Player, PLAYER_H, PLAYER_H_PX, PLAYER_W, PLAYER_W_PX};
+use crate::player::{Input, PLAYER_H, PLAYER_H_PX, PLAYER_W, PLAYER_W_PX, Player};
 use crate::session::{Session, SpriteUv};
 
 /// Debounce window for `FileWatcher`, ROADMAP step 10: 100ms.
@@ -1354,12 +1354,11 @@ impl GameService {
     }
 
     fn play_sfx(&mut self, event: &'static str) {
-        if let Some(audio) = self.audio.as_mut() {
-            if let Err(error) =
+        if let Some(audio) = self.audio.as_mut()
+            && let Err(error) =
                 audio.request(AudioRequest::play_sfx(event, 1.0, SoundPriority::Normal))
-            {
-                warn!(event, %error, "failed to play player sound");
-            }
+        {
+            warn!(event, %error, "failed to play player sound");
         }
     }
 

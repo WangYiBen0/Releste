@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::format::{MapDocument, MAP_MAGIC, MAP_VERSION};
+use crate::format::{MAP_MAGIC, MAP_VERSION, MapDocument};
 
 /// Header length: magic (8) + version (4).
 const HEADER_LEN: usize = 12;

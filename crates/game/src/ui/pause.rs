@@ -13,9 +13,9 @@
 //!
 //! The menu model itself lives in [`crate::ui::textmenu`].
 
+use super::MenuSurface;
 use super::stack::Surface;
 use super::textmenu::{Action, Item, Menu, MenuStack, Outcome, Shake};
-use super::MenuSurface;
 
 /// The pause menu and the stack of menus opened from it.
 #[derive(Debug, Clone, PartialEq)]

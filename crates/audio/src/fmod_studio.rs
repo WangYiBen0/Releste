@@ -14,7 +14,7 @@
 //! Measured: the vanilla Celeste `lib64/libfmodstudio.so.10` accepts `0x00011014`.
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_uint, c_void, CString};
+use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 use std::path::{Path, PathBuf};
 
 use libloading::Library;
@@ -146,59 +146,63 @@ impl StudioApi {
     /// The caller must ensure `lib` is a genuine FMOD Studio library and outlives this
     /// struct. The returned function pointers are called with FMOD's header-file signatures.
     unsafe fn resolve(lib: &Library) -> Result<Self, AudioError> {
-        /// Take a symbol and copy out the function pointer (sidestepping the lifetime bound).
-        macro_rules! sym {
-            ($ty:ty, $name:literal) => {{
-                let s: libloading::Symbol<$ty> =
-                    lib.get(concat!($name, "\0").as_bytes()).map_err(|e| {
-                        AudioError::FmodUnusable(format!("missing symbol {}: {e}", $name))
-                    })?;
-                *s
-            }};
-        }
+        // SAFETY: the caller guarantees `lib` is a genuine FMOD Studio library,
+        // so resolving each documented symbol is sound.
+        unsafe {
+            /// Take a symbol and copy out the function pointer (sidestepping the lifetime bound).
+            macro_rules! sym {
+                ($ty:ty, $name:literal) => {{
+                    let s: libloading::Symbol<$ty> =
+                        lib.get(concat!($name, "\0").as_bytes()).map_err(|e| {
+                            AudioError::FmodUnusable(format!("missing symbol {}: {e}", $name))
+                        })?;
+                    *s
+                }};
+            }
 
-        Ok(StudioApi {
-            create: sym!(StudioSystemCreateFn, "FMOD_Studio_System_Create"),
-            initialize: sym!(StudioSystemInitializeFn, "FMOD_Studio_System_Initialize"),
-            release: sym!(StudioSystemReleaseFn, "FMOD_Studio_System_Release"),
-            update: sym!(StudioSystemUpdateFn, "FMOD_Studio_System_Update"),
-            load_bank_file: sym!(
-                StudioSystemLoadBankFileFn,
-                "FMOD_Studio_System_LoadBankFile"
-            ),
-            get_event: sym!(StudioSystemGetEventFn, "FMOD_Studio_System_GetEvent"),
-            bank_event_count: sym!(BankGetEventCountFn, "FMOD_Studio_Bank_GetEventCount"),
-            bank_event_list: sym!(BankGetEventListFn, "FMOD_Studio_Bank_GetEventList"),
-            event_path: sym!(
-                EventDescriptionGetPathFn,
-                "FMOD_Studio_EventDescription_GetPath"
-            ),
-            event_create_instance: sym!(
-                EventDescriptionCreateInstanceFn,
-                "FMOD_Studio_EventDescription_CreateInstance"
-            ),
-            event_start: sym!(EventInstanceStartFn, "FMOD_Studio_EventInstance_Start"),
-            event_stop: sym!(EventInstanceStopFn, "FMOD_Studio_EventInstance_Stop"),
-            event_release: sym!(EventInstanceReleaseFn, "FMOD_Studio_EventInstance_Release"),
-            event_set_volume: sym!(
-                EventInstanceSetVolumeFn,
-                "FMOD_Studio_EventInstance_SetVolume"
-            ),
-            event_set_pitch: sym!(
-                EventInstanceSetPitchFn,
-                "FMOD_Studio_EventInstance_SetPitch"
-            ),
-            event_playback_state: sym!(
-                EventInstanceGetPlaybackStateFn,
-                "FMOD_Studio_EventInstance_GetPlaybackState"
-            ),
-            get_bus: sym!(StudioSystemGetBusFn, "FMOD_Studio_System_GetBus"),
-            bus_set_volume: sym!(BusSetVolumeFn, "FMOD_Studio_Bus_SetVolume"),
-            // The user volume is applied through VCAs in vanilla
-            // (references/Celeste.exe.cs.d/Celeste/Audio.cs:70-92).
-            get_vca: sym!(StudioSystemGetVcaFn, "FMOD_Studio_System_GetVCA"),
-            vca_set_volume: sym!(VcaSetVolumeFn, "FMOD_Studio_VCA_SetVolume"),
-        })
+            Ok(StudioApi {
+                create: sym!(StudioSystemCreateFn, "FMOD_Studio_System_Create"),
+                initialize: sym!(StudioSystemInitializeFn, "FMOD_Studio_System_Initialize"),
+                release: sym!(StudioSystemReleaseFn, "FMOD_Studio_System_Release"),
+                update: sym!(StudioSystemUpdateFn, "FMOD_Studio_System_Update"),
+                load_bank_file: sym!(
+                    StudioSystemLoadBankFileFn,
+                    "FMOD_Studio_System_LoadBankFile"
+                ),
+                get_event: sym!(StudioSystemGetEventFn, "FMOD_Studio_System_GetEvent"),
+                bank_event_count: sym!(BankGetEventCountFn, "FMOD_Studio_Bank_GetEventCount"),
+                bank_event_list: sym!(BankGetEventListFn, "FMOD_Studio_Bank_GetEventList"),
+                event_path: sym!(
+                    EventDescriptionGetPathFn,
+                    "FMOD_Studio_EventDescription_GetPath"
+                ),
+                event_create_instance: sym!(
+                    EventDescriptionCreateInstanceFn,
+                    "FMOD_Studio_EventDescription_CreateInstance"
+                ),
+                event_start: sym!(EventInstanceStartFn, "FMOD_Studio_EventInstance_Start"),
+                event_stop: sym!(EventInstanceStopFn, "FMOD_Studio_EventInstance_Stop"),
+                event_release: sym!(EventInstanceReleaseFn, "FMOD_Studio_EventInstance_Release"),
+                event_set_volume: sym!(
+                    EventInstanceSetVolumeFn,
+                    "FMOD_Studio_EventInstance_SetVolume"
+                ),
+                event_set_pitch: sym!(
+                    EventInstanceSetPitchFn,
+                    "FMOD_Studio_EventInstance_SetPitch"
+                ),
+                event_playback_state: sym!(
+                    EventInstanceGetPlaybackStateFn,
+                    "FMOD_Studio_EventInstance_GetPlaybackState"
+                ),
+                get_bus: sym!(StudioSystemGetBusFn, "FMOD_Studio_System_GetBus"),
+                bus_set_volume: sym!(BusSetVolumeFn, "FMOD_Studio_Bus_SetVolume"),
+                // The user volume is applied through VCAs in vanilla
+                // (references/Celeste.exe.cs.d/Celeste/Audio.cs:70-92).
+                get_vca: sym!(StudioSystemGetVcaFn, "FMOD_Studio_System_GetVCA"),
+                vca_set_volume: sym!(VcaSetVolumeFn, "FMOD_Studio_VCA_SetVolume"),
+            })
+        }
     }
 }
 

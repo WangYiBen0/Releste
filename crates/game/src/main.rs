@@ -38,7 +38,7 @@ use releste_kernel::Kernel;
 
 use crate::app::GameApp;
 use crate::paths::Paths;
-use crate::service::{boot_plugins, watch_maps, GameService};
+use crate::service::{GameService, boot_plugins, watch_maps};
 use crate::session::Session;
 
 /// The `releste` command line.
@@ -210,10 +210,10 @@ impl Args {
         if let Some(level) = &self.log {
             return level.clone();
         }
-        if let Ok(env) = std::env::var("RUST_LOG") {
-            if !env.trim().is_empty() {
-                return env;
-            }
+        if let Ok(env) = std::env::var("RUST_LOG")
+            && !env.trim().is_empty()
+        {
+            return env;
         }
         match self.verbose {
             0 => Self::default_filter().to_string(),
@@ -439,15 +439,15 @@ fn apply_headless_action(kernel: &mut Kernel, outcome: crate::console::Outcome, 
     if !outcome.output.is_empty() {
         println!("{}", outcome.output);
     }
-    if let Some(on) = action.overlay {
-        if let Some(service) = kernel.resolve_mut::<GameService>() {
-            service.debug_open = on;
-        }
+    if let Some(on) = action.overlay
+        && let Some(service) = kernel.resolve_mut::<GameService>()
+    {
+        service.debug_open = on;
     }
-    if let Some(on) = action.pause {
-        if let Some(service) = kernel.resolve_mut::<GameService>() {
-            service.paused = on;
-        }
+    if let Some(on) = action.pause
+        && let Some(service) = kernel.resolve_mut::<GameService>()
+    {
+        service.paused = on;
     }
     if let Some(ticks) = action.step {
         for _ in 0..ticks {
@@ -519,14 +519,14 @@ fn run_headless(
             break;
         }
         kernel.tick();
-        if let Some(trace) = trace.as_mut() {
-            if let Some(svc) = kernel.resolve::<GameService>() {
-                let room = svc.room_name();
-                let snap = svc.player.snapshot(tick, room);
-                // At `-v` also print a human timeline; JSONL is always the primary data.
-                tracing::debug!("{}", snap.to_line());
-                trace.write(&snap)?;
-            }
+        if let Some(trace) = trace.as_mut()
+            && let Some(svc) = kernel.resolve::<GameService>()
+        {
+            let room = svc.room_name();
+            let snap = svc.player.snapshot(tick, room);
+            // At `-v` also print a human timeline; JSONL is always the primary data.
+            tracing::debug!("{}", snap.to_line());
+            trace.write(&snap)?;
         }
     }
     if let Some(server) = server.as_ref() {

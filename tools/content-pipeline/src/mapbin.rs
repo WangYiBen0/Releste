@@ -238,7 +238,7 @@ impl<'a> Reader<'a> {
                     "bin",
                     "<map>",
                     format!("unknown encoded var type {other}"),
-                ))
+                ));
             }
         })
     }

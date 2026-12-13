@@ -215,11 +215,11 @@ fn full_hot_reload_loop_via_file_watcher() {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut changed: Option<PathBuf> = None;
     while Instant::now() < deadline {
-        if let Some(p) = watcher.wait_timeout(Duration::from_millis(500)) {
-            if p.ends_with("room.map") {
-                changed = Some(p);
-                break;
-            }
+        if let Some(p) = watcher.wait_timeout(Duration::from_millis(500))
+            && p.ends_with("room.map")
+        {
+            changed = Some(p);
+            break;
         }
     }
 
@@ -366,11 +366,11 @@ fn new_files_picks_up_a_file_that_appears_later() {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut seen = false;
     while Instant::now() < deadline {
-        if let Some(path) = watcher.wait_timeout(Duration::from_millis(500)) {
-            if path == settings {
-                seen = true;
-                break;
-            }
+        if let Some(path) = watcher.wait_timeout(Duration::from_millis(500))
+            && path == settings
+        {
+            seen = true;
+            break;
         }
     }
     if !seen {

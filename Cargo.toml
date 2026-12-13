@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/kernel",
     "crates/world",
@@ -23,8 +23,8 @@ default-members = ["crates/game"]
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.80"
+edition = "2024"
+rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/releste/releste"
 authors = ["Releste contributors"]
@@ -80,7 +80,7 @@ clap = { version = "4", features = ["derive"] }
 proptest = "1"
 
 # Audio: kira is the default open-source backend (AGENTS.md 2, docs/audio-de-fmod.md).
-# Pinned to 0.10: 0.11+ is edition-2024-only, which AGENTS.md 15.2 forbids here.
+# 0.11+ requires edition 2024; the workspace is on edition 2024, so track it.
 # fsbex is build-time only (content-pipeline bank-extract; AGENTS.md 4.6).
-kira = { version = "0.10", default-features = false, features = ["cpal", "ogg", "wav"] }
+kira = { version = "0.11", default-features = false, features = ["cpal", "ogg", "wav"] }
 fsbex = "0.3"

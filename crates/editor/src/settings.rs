@@ -103,10 +103,10 @@ impl Settings {
                 tracing::warn!(path = %raw, "RELESTE_UI_FONT does not name a readable file");
             }
         }
-        if let Ok(raw) = std::env::var(crate::fonts::FONT_INDEX_ENV) {
-            if let Ok(index) = raw.trim().parse::<u32>() {
-                self.font.index = index;
-            }
+        if let Ok(raw) = std::env::var(crate::fonts::FONT_INDEX_ENV)
+            && let Ok(index) = raw.trim().parse::<u32>()
+        {
+            self.font.index = index;
         }
     }
 }

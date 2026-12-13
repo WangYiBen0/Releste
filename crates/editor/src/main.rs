@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use releste_editor::app::EditorApp;
-use releste_editor::{l10n, Editor};
+use releste_editor::{Editor, l10n};
 use tracing::{info, warn};
 
 // Command-line arguments.

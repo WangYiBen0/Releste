@@ -17,7 +17,7 @@
 
 use std::path::PathBuf;
 
-use image::{imageops, GenericImageView, RgbaImage};
+use image::{GenericImageView, RgbaImage, imageops};
 use releste_render::atlas::AtlasDescriptor;
 
 /// Magnification (pixel art, nearest neighbour).

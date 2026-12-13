@@ -1134,10 +1134,10 @@ impl Console {
                         "Type 'help command' for more info on that command!"
                     ),
                 };
-                if let Some(topic) = args.first() {
-                    if command(topic).is_none() {
-                        outcome.ok = false;
-                    }
+                if let Some(topic) = args.first()
+                    && command(topic).is_none()
+                {
+                    outcome.ok = false;
                 }
             }
             "clear" => {

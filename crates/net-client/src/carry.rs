@@ -119,10 +119,10 @@ impl CarryState {
     pub fn end(&mut self) -> Option<CarryLink> {
         let link = self.carried_by.take().or_else(|| self.carrying.take());
         // Collision-free window after a launch / end.
-        if let Some(l) = &link {
-            if l.mode == CarryMode::Launch {
-                self.launch_grace = LAUNCH_GRACE_FRAMES;
-            }
+        if let Some(l) = &link
+            && l.mode == CarryMode::Launch
+        {
+            self.launch_grace = LAUNCH_GRACE_FRAMES;
         }
         link
     }

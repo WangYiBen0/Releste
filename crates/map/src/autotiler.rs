@@ -14,7 +14,7 @@
 //! same variant, so the picture does not jump after a hot reload (AGENTS.md 4.3), and no streaming state is needed.
 
 use crate::format::Tileset;
-use crate::tilesets::{tile_char, TilesetDef, TilesetsDoc};
+use crate::tilesets::{TilesetDef, TilesetsDoc, tile_char};
 
 /// How far a probe may reach, i.e. vanilla `Autotiler.Behaviour.EdgesExtend`
 /// (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:71`).
@@ -230,15 +230,16 @@ fn generate_impl(
             let adjacency = adjacency(tiles, tx, ty, def, behaviour, level_bounds);
             let picked = pick(def, adjacency, tiles, tx, ty, behaviour, level_bounds);
             out[(ty as usize) * (tiles.width as usize) + (tx as usize)] = picked.coord;
-            if let Some(overlays) = overlays.as_mut() {
-                if picked.coord != NO_TILE && !picked.sprites.is_empty() {
-                    let index = overlay_index(tx, ty, &def.path, picked.sprites.len());
-                    overlays.push(TileOverlay {
-                        x: tx,
-                        y: ty,
-                        name: picked.sprites[index].clone(),
-                    });
-                }
+            if let Some(overlays) = overlays.as_mut()
+                && picked.coord != NO_TILE
+                && !picked.sprites.is_empty()
+            {
+                let index = overlay_index(tx, ty, &def.path, picked.sprites.len());
+                overlays.push(TileOverlay {
+                    x: tx,
+                    y: ty,
+                    name: picked.sprites[index].clone(),
+                });
             }
         }
     }

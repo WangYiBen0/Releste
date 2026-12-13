@@ -10,7 +10,7 @@ use crate::protocol::{Down, Up};
 
 pub mod memory;
 
-pub use memory::{pair, MemoryServerTransport, MemoryTransport};
+pub use memory::{MemoryServerTransport, MemoryTransport, pair};
 
 /// An event received by the transport layer.
 #[derive(Debug, Clone, PartialEq)]

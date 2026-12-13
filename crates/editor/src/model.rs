@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use releste_map::{load_map, save_map, MapDocument, RectDef, Room, Tileset};
+use releste_map::{MapDocument, RectDef, Room, Tileset, load_map, save_map};
 use releste_math::Vec2;
 use releste_world::{EntityData, EntityId, FieldValue};
 use thiserror::Error;
@@ -299,12 +299,12 @@ impl Editor {
 
     /// Commits the open stroke as one undo entry (if it changed anything).
     pub fn end_stroke(&mut self) {
-        if let Some(pre) = self.stroke.take() {
-            if self.stroke_touched {
-                self.undo.push(pre);
-                if self.undo.len() > self.undo_depth {
-                    self.undo.remove(0);
-                }
+        if let Some(pre) = self.stroke.take()
+            && self.stroke_touched
+        {
+            self.undo.push(pre);
+            if self.undo.len() > self.undo_depth {
+                self.undo.remove(0);
             }
         }
         self.stroke_touched = false;

@@ -336,11 +336,11 @@ fn has_font_extension(path: &Path) -> bool {
 fn candidate_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for var in ["XDG_DATA_HOME", "HOME"] {
-        if let Ok(base) = std::env::var(var) {
-            if !base.is_empty() {
-                dirs.push(PathBuf::from(&base).join(".local/share/fonts"));
-                dirs.push(PathBuf::from(&base).join(".nix-profile/share/fonts"));
-            }
+        if let Ok(base) = std::env::var(var)
+            && !base.is_empty()
+        {
+            dirs.push(PathBuf::from(&base).join(".local/share/fonts"));
+            dirs.push(PathBuf::from(&base).join(".nix-profile/share/fonts"));
         }
     }
     if let Ok(user) = std::env::var("USER") {

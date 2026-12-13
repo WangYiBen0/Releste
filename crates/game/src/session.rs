@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use releste_map::{Backdrop, MapDocument, Room};
 use releste_math::{Fx, Vec2};
 use releste_render::atlas::SpriteAtlas;
@@ -2397,29 +2397,28 @@ fn merge_room_grid(
         // instead of being cut off at the room border.
         for tx in 0..tiles.width {
             let gx = ox + tx as i32;
-            if let Some(top) = tiles.get(tx, 0) {
-                if top != 0 {
-                    for d in 1..4 {
-                        let gy = oy - d;
-                        if gy < 0 || occupied[(gy as usize) * (level_size.0 as usize) + gx as usize]
-                        {
-                            break;
-                        }
-                        set(&mut merged, &mut occupied, gx, gy, top);
+            if let Some(top) = tiles.get(tx, 0)
+                && top != 0
+            {
+                for d in 1..4 {
+                    let gy = oy - d;
+                    if gy < 0 || occupied[(gy as usize) * (level_size.0 as usize) + gx as usize] {
+                        break;
                     }
+                    set(&mut merged, &mut occupied, gx, gy, top);
                 }
             }
-            if let Some(bottom) = tiles.get(tx, tiles.height - 1) {
-                if bottom != 0 {
-                    for d in 1..4 {
-                        let gy = oy + tiles.height as i32 - 1 + d;
-                        if gy >= level_size.1 as i32
-                            || occupied[(gy as usize) * (level_size.0 as usize) + gx as usize]
-                        {
-                            break;
-                        }
-                        set(&mut merged, &mut occupied, gx, gy, bottom);
+            if let Some(bottom) = tiles.get(tx, tiles.height - 1)
+                && bottom != 0
+            {
+                for d in 1..4 {
+                    let gy = oy + tiles.height as i32 - 1 + d;
+                    if gy >= level_size.1 as i32
+                        || occupied[(gy as usize) * (level_size.0 as usize) + gx as usize]
+                    {
+                        break;
                     }
+                    set(&mut merged, &mut occupied, gx, gy, bottom);
                 }
             }
         }
@@ -4205,7 +4204,7 @@ mod tests {
 
         let first = segs.first().unwrap();
         assert_eq!(
-            (first.0 .0, first.0 .1),
+            (first.0.0, first.0.1),
             from,
             "the first segment starts at Begin"
         );

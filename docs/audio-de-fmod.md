@@ -85,10 +85,9 @@ Phase 7 - and losing only the exact DSP timbre of a handful of built-in
 effects, which we re-approximate by ear.
 ## 3. Decision
 
-- Default runtime backend: kira (0.10.x, MIT/Apache-2.0; pinned to the
-  last edition-2021 release - 0.11+ requires edition 2024, which AGENTS.md
-  2 forbids until the workspace edition changes). cpal transport; works on
-  Windows / Linux / macOS and wasm32.
+- Default runtime backend: kira (0.11.x, MIT/Apache-2.0; the workspace is on
+  edition 2024, which 0.11 requires). cpal transport; works on Windows /
+  Linux / macOS and wasm32.
 - Asset story: content-pipeline decodes banks to
   resources/<ns>/audio/{samples/*.ogg, events.toml}. events.toml is
   engine-native, versioned like everything else; banks never reach runtime.
@@ -101,7 +100,7 @@ effects, which we re-approximate by ear.
 - The mixer layer already in crates/audio (priority preemption, voice
   accounting, bus/VCA parity tests) is backend-agnostic and stays.
 
-Capability mapping (kira 0.10 API, verified against the crate sources):
+Capability mapping (kira API, verified against the 0.10 crate sources; re-check on the 0.11 bump):
 
 | Vanilla concept | kira mechanism |
 |---|---|

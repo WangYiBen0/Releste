@@ -216,7 +216,7 @@ impl ScriptEngine {
                     other => {
                         return Err(mlua::Error::runtime(format!(
                             "unknown player state: {other}"
-                        )))
+                        )));
                     }
                 };
                 Self::queue(lua)?.push(SimCommand::SetPlayerState(state));

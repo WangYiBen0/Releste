@@ -201,13 +201,13 @@ impl FileWatcher {
         }
 
         // Check whether pending has passed the debounce window.
-        if let Some((path, at)) = &self.pending {
-            if at.elapsed() >= self.debounce {
-                let path = path.clone();
-                self.pending = None;
-                debug!(path = %path.display(), "file change debounced");
-                return Some(path);
-            }
+        if let Some((path, at)) = &self.pending
+            && at.elapsed() >= self.debounce
+        {
+            let path = path.clone();
+            self.pending = None;
+            debug!(path = %path.display(), "file change debounced");
+            return Some(path);
         }
 
         None

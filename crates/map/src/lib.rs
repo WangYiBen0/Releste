@@ -15,13 +15,14 @@ pub mod legacy;
 mod loader;
 mod tilesets;
 
-pub use diff::{diff, Patch};
+pub use diff::{Patch, diff};
 pub use format::{
-    Backdrop, Decal, FadeSegment, MapDocument, MapStyle, Props, RectDef, Room, SyncMode, SyncRule,
-    Tileset, TriggerData, DEFAULT_DARKNESS_ALPHA, DEFAULT_MAX_DASHES, MAP_MAGIC, MAP_VERSION,
+    Backdrop, DEFAULT_DARKNESS_ALPHA, DEFAULT_MAX_DASHES, Decal, FadeSegment, MAP_MAGIC,
+    MAP_VERSION, MapDocument, MapStyle, Props, RectDef, Room, SyncMode, SyncRule, Tileset,
+    TriggerData,
 };
-pub use loader::{load_map, load_map_bytes, save_map, to_bytes, MapError};
+pub use loader::{MapError, load_map, load_map_bytes, save_map, to_bytes};
 pub use tilesets::{
-    tile_char, AnimatedTileDef, AnimatedTilesDoc, MaskEntry, TilesetDef, TilesetsDoc,
-    TilesetsError, TILE_ALPHABET,
+    AnimatedTileDef, AnimatedTilesDoc, MaskEntry, TILE_ALPHABET, TilesetDef, TilesetsDoc,
+    TilesetsError, tile_char,
 };

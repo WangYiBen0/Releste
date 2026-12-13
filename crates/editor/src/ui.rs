@@ -1430,58 +1430,53 @@ impl EditorUi {
             x1,
             y1,
         } = editor.selection()
+            && let Some(room_data) = rooms.get(*room)
         {
-            if let Some(room_data) = rooms.get(*room) {
-                let rmin = room_screen_min(origin, extents.min, self.zoom, room_data.bounds);
-                // While the selection is drag-moved the outline follows
-                // the cursor as a ghost of the drop position.
-                let cell_px = CANVAS_CELL_PX * self.zoom;
-                let (ox, oy) = match &self.tile_drag {
-                    Some(d) => (
-                        (d.cur.0 as f32 - d.grab.0 as f32) * cell_px,
-                        (d.cur.1 as f32 - d.grab.1 as f32) * cell_px,
-                    ),
-                    None => (0.0, 0.0),
-                };
-                let min = tile_rect(rmin, *x0 as usize, *y0 as usize, self.zoom);
-                let max = tile_rect(rmin, *x1 as usize, *y1 as usize, self.zoom);
-                painter.rect_stroke(
-                    EguiRect::from_two_pos(
-                        Pos2::new(min.min.x + ox, min.min.y + oy),
-                        Pos2::new(max.min.x + ox, max.min.y + oy),
-                    ),
-                    0.0,
-                    egui::Stroke::new(1.5_f32, Color32::from_rgb(90, 170, 255)),
-                    egui::StrokeKind::Inside,
-                );
-            }
+            let rmin = room_screen_min(origin, extents.min, self.zoom, room_data.bounds);
+            // While the selection is drag-moved the outline follows
+            // the cursor as a ghost of the drop position.
+            let cell_px = CANVAS_CELL_PX * self.zoom;
+            let (ox, oy) = match &self.tile_drag {
+                Some(d) => (
+                    (d.cur.0 as f32 - d.grab.0 as f32) * cell_px,
+                    (d.cur.1 as f32 - d.grab.1 as f32) * cell_px,
+                ),
+                None => (0.0, 0.0),
+            };
+            let min = tile_rect(rmin, *x0 as usize, *y0 as usize, self.zoom);
+            let max = tile_rect(rmin, *x1 as usize, *y1 as usize, self.zoom);
+            painter.rect_stroke(
+                EguiRect::from_two_pos(
+                    Pos2::new(min.min.x + ox, min.min.y + oy),
+                    Pos2::new(max.min.x + ox, max.min.y + oy),
+                ),
+                0.0,
+                egui::Stroke::new(1.5_f32, Color32::from_rgb(90, 170, 255)),
+                egui::StrokeKind::Inside,
+            );
         }
 
         // Hover preview: outline the cell the next stroke would paint, so
         // painting is visible before the click commits.
-        if self.tool == Tool::Tiles {
-            if let Some(pos) = response.hover_pos() {
-                let world = screen_to_world(origin, extents.min, self.zoom, pos);
-                let current = editor.current_room();
-                if let Some(room) = rooms.get(current) {
-                    if room_under(&rooms, world) == Some(current) {
-                        let tx = ((world.0 - room.bounds.0) / 8.0).floor();
-                        let ty = ((world.1 - room.bounds.1) / 8.0).floor();
-                        if tx >= 0.0
-                            && ty >= 0.0
-                            && tx < room.tiles_w as f32
-                            && ty < room.tiles_h as f32
-                        {
-                            let rmin = room_screen_min(origin, extents.min, self.zoom, room.bounds);
-                            let cell = tile_rect(rmin, tx as usize, ty as usize, self.zoom);
-                            painter.rect_stroke(
-                                cell,
-                                0.0,
-                                egui::Stroke::new(1.0_f32, Color32::from_rgb(255, 210, 60)),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                    }
+        if self.tool == Tool::Tiles
+            && let Some(pos) = response.hover_pos()
+        {
+            let world = screen_to_world(origin, extents.min, self.zoom, pos);
+            let current = editor.current_room();
+            if let Some(room) = rooms.get(current)
+                && room_under(&rooms, world) == Some(current)
+            {
+                let tx = ((world.0 - room.bounds.0) / 8.0).floor();
+                let ty = ((world.1 - room.bounds.1) / 8.0).floor();
+                if tx >= 0.0 && ty >= 0.0 && tx < room.tiles_w as f32 && ty < room.tiles_h as f32 {
+                    let rmin = room_screen_min(origin, extents.min, self.zoom, room.bounds);
+                    let cell = tile_rect(rmin, tx as usize, ty as usize, self.zoom);
+                    painter.rect_stroke(
+                        cell,
+                        0.0,
+                        egui::Stroke::new(1.0_f32, Color32::from_rgb(255, 210, 60)),
+                        egui::StrokeKind::Inside,
+                    );
                 }
             }
         }
@@ -1525,145 +1520,152 @@ impl EditorUi {
         }
         // Alt + press: move the room under the pointer, or resize it when
         // the press starts on a border edge (within one tile).
-        if started && !popup_open && alt && !ui.input(|i| i.modifiers.shift) {
-            if let Some(pos) = pointer {
-                let world = screen_to_world(origin, extents.min, self.zoom, pos);
-                if let Some(idx) = room_under(&rooms, world) {
-                    let (bx, by, bw, bh) = rooms[idx].bounds;
-                    // The border grab band is one tile wide.
-                    const ROOM_EDGE: f32 = 8.0;
-                    let left = world.0 - bx <= ROOM_EDGE;
-                    let right = bx + bw - world.0 <= ROOM_EDGE;
-                    let top = world.1 - by <= ROOM_EDGE;
-                    let bottom = by + bh - world.1 <= ROOM_EDGE;
-                    let resizing = left || right || top || bottom;
-                    self.room_drag = Some(RoomDrag {
-                        room: idx,
-                        resize: (left, top, right, bottom),
-                        start: (bx, by, bw, bh),
-                        grab: world,
-                    });
-                    if !self.stroke_open {
-                        editor.begin_stroke(if resizing { "Resize room" } else { "Move room" });
-                        self.stroke_open = true;
-                    }
+        if started
+            && !popup_open
+            && alt
+            && !ui.input(|i| i.modifiers.shift)
+            && let Some(pos) = pointer
+        {
+            let world = screen_to_world(origin, extents.min, self.zoom, pos);
+            if let Some(idx) = room_under(&rooms, world) {
+                let (bx, by, bw, bh) = rooms[idx].bounds;
+                // The border grab band is one tile wide.
+                const ROOM_EDGE: f32 = 8.0;
+                let left = world.0 - bx <= ROOM_EDGE;
+                let right = bx + bw - world.0 <= ROOM_EDGE;
+                let top = world.1 - by <= ROOM_EDGE;
+                let bottom = by + bh - world.1 <= ROOM_EDGE;
+                let resizing = left || right || top || bottom;
+                self.room_drag = Some(RoomDrag {
+                    room: idx,
+                    resize: (left, top, right, bottom),
+                    start: (bx, by, bw, bh),
+                    grab: world,
+                });
+                if !self.stroke_open {
+                    editor.begin_stroke(if resizing { "Resize room" } else { "Move room" });
+                    self.stroke_open = true;
                 }
             }
         }
-        if !popup_open && (click || started) && !self.shift_marquee && !alt {
-            if let Some(pos) = pointer {
-                let world = screen_to_world(origin, extents.min, self.zoom, pos);
-                match room_under(&rooms, world) {
-                    Some(idx) if idx != editor.current_room() => {
-                        if click {
-                            if let Err(e) = editor.set_current_room(idx) {
-                                warn!(error = %e, room = idx, "failed to switch room");
+        if !popup_open
+            && (click || started)
+            && !self.shift_marquee
+            && !alt
+            && let Some(pos) = pointer
+        {
+            let world = screen_to_world(origin, extents.min, self.zoom, pos);
+            match room_under(&rooms, world) {
+                Some(idx) if idx != editor.current_room() => {
+                    if click && let Err(e) = editor.set_current_room(idx) {
+                        warn!(error = %e, room = idx, "failed to switch room");
+                    }
+                }
+                Some(idx) => {
+                    let room = &rooms[idx];
+                    let rmin = room_screen_min(origin, extents.min, self.zoom, room.bounds);
+                    let hit = room
+                        .entities
+                        .iter()
+                        .rev()
+                        .find(|(_, ex, ey, ew, eh, _)| {
+                            entity_rect(rmin, *ex, *ey, *ew, *eh, self.zoom).contains(pos)
+                        })
+                        .map(|(id, ..)| *id);
+                    if let Some(id) = hit {
+                        editor.select(Selection::Entity(id));
+                        clicked_entity = true;
+                        if started {
+                            // Begin an entity drag: remember the grab
+                            // offset so the entity keeps its grab point
+                            // under the cursor while it follows.
+                            if let Some((_, ex, ey, ..)) =
+                                room.entities.iter().rev().find(|(eid, ..)| *eid == id)
+                            {
+                                self.dragging_entity = Some((
+                                    id,
+                                    ex - (world.0 - room.bounds.0),
+                                    ey - (world.1 - room.bounds.1),
+                                ));
                             }
                         }
-                    }
-                    Some(idx) => {
-                        let room = &rooms[idx];
-                        let rmin = room_screen_min(origin, extents.min, self.zoom, room.bounds);
-                        let hit = room
-                            .entities
-                            .iter()
-                            .rev()
-                            .find(|(_, ex, ey, ew, eh, _)| {
-                                entity_rect(rmin, *ex, *ey, *ew, *eh, self.zoom).contains(pos)
-                            })
-                            .map(|(id, ..)| *id);
-                        if let Some(id) = hit {
-                            editor.select(Selection::Entity(id));
+                    } else if click && self.tool == Tool::Entities {
+                        // Armed placement: click drops the entity at the
+                        // pointer, snapped to the tile grid (room-local
+                        // pixels, 8 px per tile).
+                        if let Some(kind) = self.armed_entity.clone() {
+                            let x = (((world.0 - room.bounds.0) / 8.0).floor() * 8.0) as i32;
+                            let y = (((world.1 - room.bounds.1) / 8.0).floor() * 8.0) as i32;
+                            let id = EntityId::generate(0, &kind, 0, x, y);
+                            let entity =
+                                releste_world::EntityData::new(kind, id, x as f32, y as f32);
+                            match editor.add_entity(entity) {
+                                Ok(id) => {
+                                    editor.select(Selection::Entity(id));
+                                    self.status = self.t("status.entity_placed");
+                                }
+                                Err(e) => {
+                                    self.status =
+                                        self.tf("status.place_failed", &[("error", e.to_string())]);
+                                }
+                            }
                             clicked_entity = true;
-                            if started {
-                                // Begin an entity drag: remember the grab
-                                // offset so the entity keeps its grab point
-                                // under the cursor while it follows.
-                                if let Some((_, ex, ey, ..)) =
-                                    room.entities.iter().rev().find(|(eid, ..)| *eid == id)
-                                {
-                                    self.dragging_entity = Some((
-                                        id,
-                                        ex - (world.0 - room.bounds.0),
-                                        ey - (world.1 - room.bounds.1),
-                                    ));
-                                }
-                            }
-                        } else if click && self.tool == Tool::Entities {
-                            // Armed placement: click drops the entity at the
-                            // pointer, snapped to the tile grid (room-local
-                            // pixels, 8 px per tile).
-                            if let Some(kind) = self.armed_entity.clone() {
-                                let x = (((world.0 - room.bounds.0) / 8.0).floor() * 8.0) as i32;
-                                let y = (((world.1 - room.bounds.1) / 8.0).floor() * 8.0) as i32;
-                                let id = EntityId::generate(0, &kind, 0, x, y);
-                                let entity =
-                                    releste_world::EntityData::new(kind, id, x as f32, y as f32);
-                                match editor.add_entity(entity) {
-                                    Ok(id) => {
-                                        editor.select(Selection::Entity(id));
-                                        self.status = self.t("status.entity_placed");
-                                    }
-                                    Err(e) => {
-                                        self.status = self
-                                            .tf("status.place_failed", &[("error", e.to_string())]);
-                                    }
-                                }
-                                clicked_entity = true;
-                            } else {
-                                editor.select(Selection::None);
-                            }
-                        } else if self.tool == Tool::Select {
-                            // Marquee: press seeds the origin, drag grows the
-                            // half-open rectangle, a plain click clears.
-                            let tx = ((world.0 - room.bounds.0) / 8.0).floor().max(0.0) as u32;
-                            let ty = ((world.1 - room.bounds.1) / 8.0).floor().max(0.0) as u32;
-                            // Pressing inside the selection grabs it for
-                            // a drag-move instead of a new marquee.
-                            if let Selection::Tiles {
-                                room: sroom,
-                                x0,
-                                y0,
-                                x1,
-                                y1,
-                            } = editor.selection()
-                            {
-                                if *sroom == idx && tx >= *x0 && ty >= *y0 && tx < *x1 && ty < *y1 {
-                                    self.tile_drag = Some(TileDragMove {
-                                        room: idx,
-                                        sel: (*x0, *y0, *x1, *y1),
-                                        grab: (tx, ty),
-                                        cur: (tx, ty),
-                                    });
-                                }
-                            }
-                            if self.tile_drag.is_none() && started {
-                                self.marquee = Some((idx, tx, ty));
-                            }
-                            if self.tile_drag.is_none() && click && !started {
-                                self.marquee = None;
-                                editor.select(Selection::None);
-                            } else if let Some((mroom, mx, my)) = self.marquee {
-                                if mroom == idx {
-                                    let (lx, hx) = (mx.min(tx), mx.max(tx));
-                                    let (ly, hy) = (my.min(ty), my.max(ty));
-                                    editor.select(Selection::Tiles {
-                                        room: idx,
-                                        x0: lx,
-                                        y0: ly,
-                                        x1: hx + 1,
-                                        y1: hy + 1,
-                                    });
-                                }
-                            }
                         } else {
                             editor.select(Selection::None);
                         }
-                    }
-                    None => {
-                        if click {
-                            editor.select(Selection::None);
+                    } else if self.tool == Tool::Select {
+                        // Marquee: press seeds the origin, drag grows the
+                        // half-open rectangle, a plain click clears.
+                        let tx = ((world.0 - room.bounds.0) / 8.0).floor().max(0.0) as u32;
+                        let ty = ((world.1 - room.bounds.1) / 8.0).floor().max(0.0) as u32;
+                        // Pressing inside the selection grabs it for
+                        // a drag-move instead of a new marquee.
+                        if let Selection::Tiles {
+                            room: sroom,
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                        } = editor.selection()
+                            && *sroom == idx
+                            && tx >= *x0
+                            && ty >= *y0
+                            && tx < *x1
+                            && ty < *y1
+                        {
+                            self.tile_drag = Some(TileDragMove {
+                                room: idx,
+                                sel: (*x0, *y0, *x1, *y1),
+                                grab: (tx, ty),
+                                cur: (tx, ty),
+                            });
                         }
+                        if self.tile_drag.is_none() && started {
+                            self.marquee = Some((idx, tx, ty));
+                        }
+                        if self.tile_drag.is_none() && click && !started {
+                            self.marquee = None;
+                            editor.select(Selection::None);
+                        } else if let Some((mroom, mx, my)) = self.marquee
+                            && mroom == idx
+                        {
+                            let (lx, hx) = (mx.min(tx), mx.max(tx));
+                            let (ly, hy) = (my.min(ty), my.max(ty));
+                            editor.select(Selection::Tiles {
+                                room: idx,
+                                x0: lx,
+                                y0: ly,
+                                x1: hx + 1,
+                                y1: hy + 1,
+                            });
+                        }
+                    } else {
+                        editor.select(Selection::None);
+                    }
+                }
+                None => {
+                    if click {
+                        editor.select(Selection::None);
                     }
                 }
             }
@@ -1775,110 +1777,110 @@ impl EditorUi {
         }
         // The marquee grows while the drag continues (the press itself only
         // seeds the origin, so drag frames must update the rectangle).
-        if (self.tool == Tool::Select || self.shift_marquee) && drag && !popup_open {
-            if let (Some(pos), Some((mroom, mx, my))) = (pointer, self.marquee) {
-                let current = editor.current_room();
-                if mroom == current {
-                    if let Some(room) = rooms.get(current) {
-                        let world = screen_to_world(origin, extents.min, self.zoom, pos);
-                        let tx = ((world.0 - room.bounds.0) / 8.0).floor().max(0.0) as u32;
-                        let ty = ((world.1 - room.bounds.1) / 8.0).floor().max(0.0) as u32;
-                        let (lx, hx) = (mx.min(tx), mx.max(tx));
-                        let (ly, hy) = (my.min(ty), my.max(ty));
-                        editor.select(Selection::Tiles {
-                            room: mroom,
-                            x0: lx,
-                            y0: ly,
-                            x1: hx + 1,
-                            y1: hy + 1,
-                        });
-                    }
-                }
+        if (self.tool == Tool::Select || self.shift_marquee)
+            && drag
+            && !popup_open
+            && let (Some(pos), Some((mroom, mx, my))) = (pointer, self.marquee)
+        {
+            let current = editor.current_room();
+            if mroom == current
+                && let Some(room) = rooms.get(current)
+            {
+                let world = screen_to_world(origin, extents.min, self.zoom, pos);
+                let tx = ((world.0 - room.bounds.0) / 8.0).floor().max(0.0) as u32;
+                let ty = ((world.1 - room.bounds.1) / 8.0).floor().max(0.0) as u32;
+                let (lx, hx) = (mx.min(tx), mx.max(tx));
+                let (ly, hy) = (my.min(ty), my.max(ty));
+                editor.select(Selection::Tiles {
+                    room: mroom,
+                    x0: lx,
+                    y0: ly,
+                    x1: hx + 1,
+                    y1: hy + 1,
+                });
             }
         }
 
         // Alt-drag: apply the snapped pointer delta to the room bounds.
-        if let Some(rd) = self.room_drag.as_mut() {
-            if let Some(pos) = pointer.filter(|_| drag && !popup_open) {
-                let world = screen_to_world(origin, extents.min, self.zoom, pos);
-                let snap = |v: f32| (v / 8.0).round() * 8.0;
-                let dx = snap(world.0 - rd.grab.0);
-                let dy = snap(world.1 - rd.grab.1);
-                let (sx, sy, sw, sh) = rd.start;
-                let (l, t, r, b) = rd.resize;
-                let (nx, ny, nw, nh) = if l || t || r || b {
-                    let mut nx = sx;
-                    let mut ny = sy;
-                    let mut nw = sw;
-                    let mut nh = sh;
-                    if l {
-                        nx = sx + dx;
-                        nw = (sw - dx).max(8.0);
-                    }
-                    if r {
-                        nw = (sw + dx).max(8.0);
-                    }
-                    if t {
-                        ny = sy + dy;
-                        nh = (sh - dy).max(8.0);
-                    }
-                    if b {
-                        nh = (sh + dy).max(8.0);
-                    }
-                    (nx, ny, nw, nh)
-                } else {
-                    (sx + dx, sy + dy, sw, sh)
-                };
-                let _ = editor.set_room_bounds(
-                    rd.room,
-                    releste_map::RectDef {
-                        x: nx,
-                        y: ny,
-                        w: nw,
-                        h: nh,
-                    },
-                );
-            }
+        if let Some(rd) = self.room_drag.as_mut()
+            && let Some(pos) = pointer.filter(|_| drag && !popup_open)
+        {
+            let world = screen_to_world(origin, extents.min, self.zoom, pos);
+            let snap = |v: f32| (v / 8.0).round() * 8.0;
+            let dx = snap(world.0 - rd.grab.0);
+            let dy = snap(world.1 - rd.grab.1);
+            let (sx, sy, sw, sh) = rd.start;
+            let (l, t, r, b) = rd.resize;
+            let (nx, ny, nw, nh) = if l || t || r || b {
+                let mut nx = sx;
+                let mut ny = sy;
+                let mut nw = sw;
+                let mut nh = sh;
+                if l {
+                    nx = sx + dx;
+                    nw = (sw - dx).max(8.0);
+                }
+                if r {
+                    nw = (sw + dx).max(8.0);
+                }
+                if t {
+                    ny = sy + dy;
+                    nh = (sh - dy).max(8.0);
+                }
+                if b {
+                    nh = (sh + dy).max(8.0);
+                }
+                (nx, ny, nw, nh)
+            } else {
+                (sx + dx, sy + dy, sw, sh)
+            };
+            let _ = editor.set_room_bounds(
+                rd.room,
+                releste_map::RectDef {
+                    x: nx,
+                    y: ny,
+                    w: nw,
+                    h: nh,
+                },
+            );
         }
 
         // Drag-moving a selection: the anchor cell follows the cursor,
         // clamped to the room grid so the offset stays sane.
-        if let Some(dragmove) = self.tile_drag.as_mut() {
-            if let Some(pos) = pointer.filter(|_| drag && !popup_open) {
-                if let Some(room) = rooms.get(dragmove.room) {
-                    let world = screen_to_world(origin, extents.min, self.zoom, pos);
-                    let tx = (((world.0 - room.bounds.0) / 8.0).floor() as i64)
-                        .clamp(0, room.tiles_w as i64 - 1);
-                    let ty = (((world.1 - room.bounds.1) / 8.0).floor() as i64)
-                        .clamp(0, room.tiles_h as i64 - 1);
-                    dragmove.cur = (tx as u32, ty as u32);
-                }
-            }
+        if let Some(dragmove) = self.tile_drag.as_mut()
+            && let Some(pos) = pointer.filter(|_| drag && !popup_open)
+            && let Some(room) = rooms.get(dragmove.room)
+        {
+            let world = screen_to_world(origin, extents.min, self.zoom, pos);
+            let tx = (((world.0 - room.bounds.0) / 8.0).floor() as i64)
+                .clamp(0, room.tiles_w as i64 - 1);
+            let ty = (((world.1 - room.bounds.1) / 8.0).floor() as i64)
+                .clamp(0, room.tiles_h as i64 - 1);
+            dragmove.cur = (tx as u32, ty as u32);
         }
 
         // Entity dragging: the grabbed entity follows the pointer with an
         // 8 px snap. The first frame that actually moves the entity records
         // one undo entry; the rest of the gesture updates silently so the
         // whole drag stays a single undo step.
-        if let Some((id, ox, oy)) = self.dragging_entity {
-            if drag {
-                if let Some(pos) = pointer {
-                    let world = screen_to_world(origin, extents.min, self.zoom, pos);
-                    let current = editor.current_room();
-                    if room_under(&rooms, world) == Some(current) {
-                        if let Some(room) = rooms.get(current) {
-                            let x = ((world.0 - room.bounds.0 + ox) / 8.0).floor() * 8.0;
-                            let y = ((world.1 - room.bounds.1 + oy) / 8.0).floor() * 8.0;
-                            let result = if started {
-                                editor.move_entity(id, releste_math::Vec2::from_f32s(x, y))
-                            } else {
-                                editor.set_entity_position(id, x, y)
-                            };
-                            if let Err(e) = result {
-                                warn!(error = %e, entity = %id, "failed to move entity");
-                            }
-                        }
-                    }
+        if let Some((id, ox, oy)) = self.dragging_entity
+            && drag
+            && let Some(pos) = pointer
+        {
+            let world = screen_to_world(origin, extents.min, self.zoom, pos);
+            let current = editor.current_room();
+            if room_under(&rooms, world) == Some(current)
+                && let Some(room) = rooms.get(current)
+            {
+                let x = ((world.0 - room.bounds.0 + ox) / 8.0).floor() * 8.0;
+                let y = ((world.1 - room.bounds.1 + oy) / 8.0).floor() * 8.0;
+                let result = if started {
+                    editor.move_entity(id, releste_math::Vec2::from_f32s(x, y))
+                } else {
+                    editor.set_entity_position(id, x, y)
+                };
+                if let Err(e) = result {
+                    warn!(error = %e, entity = %id, "failed to move entity");
                 }
             }
         }
@@ -1886,55 +1888,54 @@ impl EditorUi {
             self.stroke_last = None;
             self.dragging_entity = None;
             // Alt-drag finished: report what changed (bounds already are).
-            if let Some(rd) = self.room_drag.take() {
-                if let Some(room) = rooms.get(rd.room) {
-                    if room.bounds != rd.start {
-                        self.status = self.t(
-                            if rd.resize.0 || rd.resize.1 || rd.resize.2 || rd.resize.3 {
-                                "status.room_resized"
-                            } else {
-                                "status.room_moved"
-                            },
-                        );
-                    }
-                }
+            if let Some(rd) = self.room_drag.take()
+                && let Some(room) = rooms.get(rd.room)
+                && room.bounds != rd.start
+            {
+                self.status = self.t(
+                    if rd.resize.0 || rd.resize.1 || rd.resize.2 || rd.resize.3 {
+                        "status.room_resized"
+                    } else {
+                        "status.room_moved"
+                    },
+                );
             }
             // Drop a drag-moved selection: cut from the original rect and
             // paste at the offset, committed as one undo step.
-            if let Some(d) = self.tile_drag.take() {
-                if d.cur != d.grab {
-                    editor.begin_stroke("Move tiles");
-                    let clip = editor.copy_tiles(
+            if let Some(d) = self.tile_drag.take()
+                && d.cur != d.grab
+            {
+                editor.begin_stroke("Move tiles");
+                let clip = editor.copy_tiles(
+                    d.room,
+                    d.sel.0,
+                    d.sel.1,
+                    d.sel.2.saturating_sub(1),
+                    d.sel.3.saturating_sub(1),
+                );
+                if let Some(clip) = clip {
+                    let _ = editor.delete_tiles(
                         d.room,
                         d.sel.0,
                         d.sel.1,
                         d.sel.2.saturating_sub(1),
                         d.sel.3.saturating_sub(1),
                     );
-                    if let Some(clip) = clip {
-                        let _ = editor.delete_tiles(
-                            d.room,
-                            d.sel.0,
-                            d.sel.1,
-                            d.sel.2.saturating_sub(1),
-                            d.sel.3.saturating_sub(1),
-                        );
-                        let nx = (d.sel.0 as i64 + d.cur.0 as i64 - d.grab.0 as i64).max(0) as u32;
-                        let ny = (d.sel.1 as i64 + d.cur.1 as i64 - d.grab.1 as i64).max(0) as u32;
-                        let changed = editor.paste_tiles(d.room, nx, ny, &clip);
-                        if changed > 0 {
-                            editor.select(Selection::Tiles {
-                                room: d.room,
-                                x0: nx,
-                                y0: ny,
-                                x1: nx.saturating_add(clip.width),
-                                y1: ny.saturating_add(clip.height),
-                            });
-                            self.status = self.t("status.moved");
-                        }
+                    let nx = (d.sel.0 as i64 + d.cur.0 as i64 - d.grab.0 as i64).max(0) as u32;
+                    let ny = (d.sel.1 as i64 + d.cur.1 as i64 - d.grab.1 as i64).max(0) as u32;
+                    let changed = editor.paste_tiles(d.room, nx, ny, &clip);
+                    if changed > 0 {
+                        editor.select(Selection::Tiles {
+                            room: d.room,
+                            x0: nx,
+                            y0: ny,
+                            x1: nx.saturating_add(clip.width),
+                            y1: ny.saturating_add(clip.height),
+                        });
+                        self.status = self.t("status.moved");
                     }
-                    editor.end_stroke();
                 }
+                editor.end_stroke();
             }
         }
         // A click is a complete gesture even without drag movement: commit

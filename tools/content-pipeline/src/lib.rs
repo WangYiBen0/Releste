@@ -32,11 +32,11 @@ mod tilesets;
 mod xml;
 
 pub use atlas::{AtlasBuild, SpriteRegion};
-pub use data::{decode, DecodedTexture};
+pub use data::{DecodedTexture, decode};
 pub use dialog::{DialogDocument, DialogEntry};
 pub use error::PipelineError;
 pub use mapbin::{MapBin, MapBinElement};
 pub use pipeline::{
-    default_sync_rules, example_sync_rule, Pipeline, PipelineConfig, PipelineReport,
+    Pipeline, PipelineConfig, PipelineReport, default_sync_rules, example_sync_rule,
 };
-pub use skinpack::{convert_zip, PackStats};
+pub use skinpack::{PackStats, convert_zip};

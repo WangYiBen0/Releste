@@ -9,9 +9,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use releste_map::{autotiler, AnimatedTileDef, AnimatedTilesDoc, Room, Tileset, TilesetsDoc};
+use releste_map::{AnimatedTileDef, AnimatedTilesDoc, Room, Tileset, TilesetsDoc, autotiler};
 use releste_math::{Fx, Rect, Vec2};
-use releste_render::{atlas::SpriteAtlas, batch::SpriteDraw, gpu::GpuRenderer, Layer};
+use releste_render::{Layer, atlas::SpriteAtlas, batch::SpriteDraw, gpu::GpuRenderer};
 use tracing::warn;
 
 use crate::sprites::group_id;
@@ -464,10 +464,12 @@ mod tests {
         let mut runtime = build_runtime(&doc, &room, &defs);
         assert_eq!(runtime.tiles.len(), 2);
         assert_eq!(runtime.draws().len(), 2);
-        assert!(runtime
-            .tiles
-            .iter()
-            .all(|tile| tile.layer == Layer::Tiles.value()));
+        assert!(
+            runtime
+                .tiles
+                .iter()
+                .all(|tile| tile.layer == Layer::Tiles.value())
+        );
     }
 
     #[test]

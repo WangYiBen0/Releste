@@ -5,7 +5,7 @@ use releste_math::Fx;
 use tracing::{info, warn};
 
 use crate::carry::CarryState;
-use crate::protocol::{AvatarState, CarryMode, Down, PlayerId, SyncPayload, Up, PROTOCOL_VERSION};
+use crate::protocol::{AvatarState, CarryMode, Down, PROTOCOL_VERSION, PlayerId, SyncPayload, Up};
 use crate::session::Session;
 use crate::transport::{Transport, TransportError, TransportEvent};
 
@@ -313,9 +313,11 @@ mod tests {
         let (mut client, _server) = connected_client();
         client.update(&mut test_ctx(), FrameId::ZERO, Fx::zero());
         let events = client.drain_events();
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, NetClientEvent::Connected(PlayerId(1)))));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, NetClientEvent::Connected(PlayerId(1))))
+        );
         assert_eq!(client.local_id(), Some(PlayerId(1)));
     }
 

@@ -322,10 +322,10 @@ impl Settings {
         if let Some(smooth) = layer.render.smooth_motion {
             self.smooth_motion = smooth;
         }
-        if let Some(name) = &layer.render.screen_shake {
-            if let Some(amount) = ScreenShake::parse(name) {
-                self.screen_shake = amount;
-            }
+        if let Some(name) = &layer.render.screen_shake
+            && let Some(amount) = ScreenShake::parse(name)
+        {
+            self.screen_shake = amount;
         }
         // The Invincible assist is a plain bool, like the smooth-motion switch: a layer
         // that names it wins, a layer that omits it keeps the value from below.

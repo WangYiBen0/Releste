@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use releste_net_client::protocol::{Down, PlayerId, Up, PROTOCOL_VERSION};
+use releste_net_client::protocol::{Down, PROTOCOL_VERSION, PlayerId, Up};
 
 /// Connected player.
 #[derive(Debug, Clone)]
@@ -313,9 +313,10 @@ mod tests {
         let b = ready(&mut relay, "b");
 
         let out = relay.on_disconnect(a);
-        assert!(out
-            .iter()
-            .any(|o| o.to == b && matches!(o.msg, Down::PlayerLeft { id } if id == a)));
+        assert!(
+            out.iter()
+                .any(|o| o.to == b && matches!(o.msg, Down::PlayerLeft { id } if id == a))
+        );
         assert_eq!(relay.player_count(), 1);
     }
 

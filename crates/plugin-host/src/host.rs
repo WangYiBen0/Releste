@@ -22,10 +22,10 @@ use tracing::{info, warn};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::abi::ENTRY_SYMBOL;
-use crate::abi::{HostApi, LogLevel, PluginV1, ABI_VERSION};
+use crate::abi::{ABI_VERSION, HostApi, LogLevel, PluginV1};
 use crate::fiber::{Fiber, FiberState};
 use crate::manifest::Manifest;
-use crate::registry::{kind_id_for, EntityKind, Registry};
+use crate::registry::{EntityKind, Registry, kind_id_for};
 
 /// A manifest found by [`PluginHost::scan`], before anything is loaded.
 #[derive(Debug, Clone)]
@@ -496,18 +496,22 @@ unsafe fn state<'a>(user_data: *mut c_void) -> Option<&'a HostState> {
     if user_data.is_null() {
         return None;
     }
-    Some(&*(user_data as *const HostState))
+    // SAFETY: the caller guarantees `user_data` is the host pointer.
+    Some(unsafe { &*(user_data as *const HostState) })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" fn host_log(user_data: *mut c_void, level: u32, message: *const c_char) {
-    let Some(st) = state(user_data) else {
+    // SAFETY: `state` and `CStr::from_ptr` rely on the host's ABI contract.
+    let Some(st) = (unsafe { state(user_data) }) else {
         return;
     };
     let msg = if message.is_null() {
         "<null message>".to_string()
     } else {
-        CStr::from_ptr(message).to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(message) }
+            .to_string_lossy()
+            .into_owned()
     };
     let plugin = &st.plugin;
     match LogLevel::from_raw(level) {
@@ -521,13 +525,14 @@ unsafe extern "C" fn host_log(user_data: *mut c_void, level: u32, message: *cons
 
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" fn host_provide_service(user_data: *mut c_void, service: *const c_char) -> u64 {
-    let Some(st) = state(user_data) else {
+    // SAFETY: `state` and `CStr::from_ptr` rely on the host's ABI contract.
+    let Some(st) = (unsafe { state(user_data) }) else {
         return 0;
     };
     if service.is_null() {
         return 0;
     }
-    let service = CStr::from_ptr(service).to_string_lossy();
+    let service = unsafe { CStr::from_ptr(service) }.to_string_lossy();
     match st.registry.lock() {
         Ok(mut r) => r.provide(service.as_ref(), st.plugin.clone()),
         Err(_) => 0,
@@ -536,13 +541,14 @@ unsafe extern "C" fn host_provide_service(user_data: *mut c_void, service: *cons
 
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" fn host_revoke_service(user_data: *mut c_void, service: *const c_char) {
-    let Some(st) = state(user_data) else {
+    // SAFETY: `state` and `CStr::from_ptr` rely on the host's ABI contract.
+    let Some(st) = (unsafe { state(user_data) }) else {
         return;
     };
     if service.is_null() {
         return;
     }
-    let service = CStr::from_ptr(service).to_string_lossy();
+    let service = unsafe { CStr::from_ptr(service) }.to_string_lossy();
     if let Ok(mut r) = st.registry.lock() {
         r.revoke(service.as_ref());
     }
@@ -554,20 +560,25 @@ unsafe extern "C" fn host_register_entity_kind(
     name: *const c_char,
     schema: *const c_char,
 ) -> u32 {
-    let Some(st) = state(user_data) else {
+    // SAFETY: `state` and `CStr::from_ptr` rely on the host's ABI contract.
+    let Some(st) = (unsafe { state(user_data) }) else {
         return 0;
     };
     if name.is_null() {
         return 0;
     }
-    let kind_name = CStr::from_ptr(name).to_string_lossy().into_owned();
+    let kind_name = unsafe { CStr::from_ptr(name) }
+        .to_string_lossy()
+        .into_owned();
     if kind_name.is_empty() {
         return 0;
     }
     let schema = if schema.is_null() {
         "{}".to_string()
     } else {
-        CStr::from_ptr(schema).to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(schema) }
+            .to_string_lossy()
+            .into_owned()
     };
     let kind_id = kind_id_for(&kind_name);
     match st.registry.lock() {
@@ -586,13 +597,14 @@ unsafe extern "C" fn host_register_entity_kind(
 
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" fn host_entity_kind_id(user_data: *mut c_void, name: *const c_char) -> u32 {
-    let Some(st) = state(user_data) else {
+    // SAFETY: `state` and `CStr::from_ptr` rely on the host's ABI contract.
+    let Some(st) = (unsafe { state(user_data) }) else {
         return 0;
     };
     if name.is_null() {
         return 0;
     }
-    let kind_name = CStr::from_ptr(name).to_string_lossy();
+    let kind_name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
     match st.registry.lock() {
         Ok(r) => r
             .entity_kind(kind_id_for(&kind_name))
