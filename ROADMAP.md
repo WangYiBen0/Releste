@@ -48,7 +48,7 @@ from that document is not a parity guarantee.
 | **CLI** | [~] | `releste` has `--root/--no-plugins/--headless/--frames/-v/--log/--no-color` and Appendix B error handling; the `play/edit/serve/convert` tree is still Phase 4 |
 | **`cargo r`** | [~] | `default-members = ["crates/game"]` makes bare `cargo run` launch the game; `.cargo/config.toml` adds the `r` alias |
 | **`nix run`** | [~] | `apps.<system>.default` + `meta.mainProgram` point at the same `releste` bin; a store binary still needs a populated runtime root containing generated maps/resources and any optional native libraries |
-| AGENTS.md 13 TODOs | [~] | 13.1 is partially done; see [Phase 6](#phase-6--leftovers-from-agentsmd-13-) |
+| Pre-refactor AGENTS.md TODOs | [~] | Tracked in `docs/implementation-status.md`; 13.1 is partially done, see Phase 6 below |
 
 **Biggest remaining gap:** breadth and integration, not the absence of basic
 player movement. Entity coverage, script wiring, the open-source audio backend
@@ -318,7 +318,7 @@ Acceptance: **playable from Area 1 start to a C-side completion**, no editor nee
 
 ## Phase 5 - Content fidelity [~]
 
-### 5.1 Pixel decode of the remaining `.data` payloads (AGENTS.md 13.1) [~]
+### 5.1 Pixel decode of the remaining `.data` payloads [~]
 
 - **What was already solved:** packed atlases (`AtlasData.Packer`) are decoded
   to PNG at build time by the pixel-RLE decoder
@@ -330,7 +330,7 @@ Acceptance: **playable from Area 1 start to a C-side completion**, no editor nee
   binding at runtime.
 - Golden tests against known vanilla sprites.
 
-### 5.2 MSAA / visual parity (AGENTS.md 13.6) [~]
+### 5.2 MSAA / visual parity [~]
 
 - `crates/render/src/gpu.rs` has `msaa_samples` but hardcodes `multisampled: false` in the render-pipeline descriptor - wire it through the pipeline.
 - Note the existing comment: MSAA smears pixel art. Evaluate MSAA **and** integer-scaling/letterboxing before committing; parity may mean *no* MSAA plus correct upscale.
@@ -347,9 +347,11 @@ Acceptance: **playable from Area 1 start to a C-side completion**, no editor nee
 
 ---
 
-## Phase 6 - Leftovers from AGENTS.md 13 [~]
+## Phase 6 - Legacy TODO leftovers [~]
 
-13.1 is partially done (packed pages only); 13.2-13.7 remain open.
+Packed-page decode is partially done; the per-sprite pages, Lua chunk reload,
+carry disconnect, server heartbeat, editor scale, MSAA and tooling parity remain
+open (rows in `docs/implementation-status.md`).
 
 | # | Item | Phase | State |
 |---|---|---|---|

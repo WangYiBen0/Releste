@@ -36,9 +36,16 @@ Releste is a **from-scratch rewrite** of a 2D precision platformer engine with t
 ```text
 releste/
   Cargo.toml            # workspace
+  Cargo.lock
   AGENTS.md             # this file
+  CONTRIBUTING-i18n.md  # localisation workflow (contains catalog examples)
   ROADMAP.md            # phased plan + Appendix A-E specs
   README.md
+  flake.nix / flake.lock
+  rust-toolchain.toml
+  nix/                  # flake modules + lint scripts (pre-commit hooks, toolchain)
+  docs/                 # design notes: audio-de-fmod, i18n, player-parity, status
+  locales/<locale>/     # editor UI catalogs; the only non-ASCII files 5.4 allows
 
   crates/
     kernel/             # main loop, ServiceRegistry, EventBus, FrameId
@@ -67,7 +74,7 @@ releste/
   # relative to its own executable -- never a hard-coded absolute path.
   plugins/              # plugin manifests + .wasm / .so artifacts, hot-plugged
   maps/<namespace>/     # authored maps; namespace matches the atlas namespace
-  resources/<namespace>/ # material packs: atlas/, dialog/, fonts/, audio/
+  resources/<namespace>/ # material packs: atlas/, dialog/, audio/, skins/
   libs/                 # optional user-provided native libs (only the legacy
                         #   FMOD plugin needs them)
 
@@ -82,6 +89,8 @@ releste/
 **Nothing here may be compiled into the binary.** `plugins/`, `resources/` and `libs/` are read at runtime - that is what makes them hot-pluggable (see ROADMAP Appendix D).
 
 **Cargo workspace.** All crates share one `Cargo.lock`; use `[workspace.dependencies]` to unify versions.
+
+**Rules nest.** This root file holds the cross-crate invariants. Module contracts live next to the code (`crates/kernel/AGENTS.md`, `crates/world/AGENTS.md`, `crates/map/AGENTS.md`, `crates/reload/AGENTS.md`, `crates/script/AGENTS.md`, `crates/net-client/AGENTS.md`, `tools/content-pipeline/AGENTS.md`) and are loaded only when that area is read. Do not restate a module rule here - link to the nested file.
 
 ## 4. Core Invariants
 
@@ -158,7 +167,7 @@ Place libfmod.so / fmod.dll / libfmod.dylib in:
 
 - `#![deny(warnings)]` in CI; if locally allowing warnings with `#[allow]`, include a clear reason.
 - All public APIs must have doc comments.
-- Use `thiserror` for error types; **libraries must not panic** - propagate errors with `Result`.
+- Use `thiserror` for error types; **libraries must not panic** - propagate errors with `Result`. The one intentional exception is startup wiring (`Kernel::with` on a duplicate service id), documented in `crates/kernel/AGENTS.md`.
 - Applications (`bin`) may use `anyhow`, but must include context.
 - Prefer `crossbeam` or `flume` channels for concurrency; **avoid shared mutable state**.
 - Avoid allocations on hot paths (pre-allocate `Vec`s, use `SmallVec`, use object pools).
@@ -174,19 +183,28 @@ Place libfmod.so / fmod.dll / libfmod.dylib in:
 ### 5.3 Commits
 
 - One logical change per commit.
-- **Conventional Commits**: `type(scope): imperative summary`, subject <= 72 chars.
-  - `type`: `feat` `fix` `refactor` `perf` `docs` `test` `build` `ci` `chore`
-  - `scope`: the affected crate/module (`player`, `map`, `render`, ...), or
-    `workspace` / `repo` for tree-wide changes.
+- **Conventional Commits**: `type(scope): imperative summary`, subject <= 72 chars,
+  no trailing period.
+  - `type`: any Conventional Commits type - `build` `chore` `ci` `docs` `feat`
+    `fix` `perf` `refactor` `revert` `style` `test`. Add `!` before `:` for a
+    breaking change (`feat(map)!: ...`).
+  - `scope`: optional; the affected crate/module (`player`, `map`, `render`, ...),
+    or `workspace` / `repo` for tree-wide changes. Several scopes are allowed,
+    comma-separated: `fix(game,render): ...`.
   - `fix(player): collide across room seams and snap to world-cell edges`
   - `feat(map): add dump_rooms example for seam analysis`
   - `chore(workspace): normalize all package and binary names to releste`
+- The `commit-msg` hook (`nix/hooks.nix`, script in
+  `nix/scripts/releste-check-commit-msg.sh`) rejects a subject that breaks this
+  rule. Merge commits, git-generated `Revert "..."` and temporary
+  `fixup!` / `squash!` / `amend!` subjects are exempt.
 - For commits involving original asset conversion, include the source asset path(s).
 
 ### 5.4 Text and encoding
 
-- Every tracked file is **ASCII-only** (`0x00`-`0x7F`). Localisation data is the
-  only exception, and it does not live in the source tree.
+- Every tracked file is **ASCII-only** (`0x00`-`0x7F`). The editor's localisation
+  catalogs under `locales/<locale>/` are the only exception; the ASCII gate
+  exempts paths matching `*l10n*`, `*i18n*`, `*locale*`, `*.po` and `*.ftl`.
 - Comments, documentation and commit messages are written in English.
 - Use ASCII forms: `->` instead of an arrow glyph, `x` instead of a
   multiplication sign, `<=` / `>=` instead of the comparison glyphs, `...`
@@ -194,9 +212,9 @@ Place libfmod.so / fmod.dll / libfmod.dylib in:
   `AGENTS.md 15.7`) instead of a section sign.
 - Box-drawing characters are not allowed either: draw trees and diagrams with
   ASCII (`|--`, `` `-- ``, `|`) and keep the columns aligned.
-- `cargo test --workspace` and the nix gate both fail if a tracked file stops
-  being ASCII; run `grep -nP '[^\x00-\x7F]' <files>` before committing.
-
+- The `ascii` pre-commit hook checks every staged file, and
+  `nix build .#checks.<system>.pre-commit` runs the same check over the whole
+  tree. Run `grep -nP '[^\x00-\x7F]' <files>` before committing.
 
 ## 6. Common Commands
 
@@ -214,133 +232,46 @@ cargo run --bin releste                   # game
 cargo run -p releste-content-pipeline -- \
   --source ../assets-src \
   --output ../assets \
-  --atlas-format packer
+  --namespace Gameplay \
+  --verify
 
 # Test
 cargo test --workspace
-cargo test -p releste-world -- --ignored          # run slow tests
+cargo test -p releste-game -- --ignored          # print-only rendering diagnostics
 
 # Profiling
 cargo flamegraph --bin releste
-cargo bench -p releste-world
 ```
 
 ## 7. Key Module Contracts
 
+Detailed contracts live next to the code and load only when that area is read.
+Only the cross-crate invariants stay here.
+
 ### 7.1 `kernel`
 
-```rust
-pub trait Service: 'static {
-    fn id(&self) -> ServiceId;
-    fn attach(&mut self, ctx: &mut Context);
-    fn update(&mut self, ctx: &mut Context, frame: FrameId, dt: Fx);
-    fn dispose(&mut self) {}
-}
-
-pub struct Kernel { /* ... */ }
-
-impl Kernel {
-    pub fn new() -> Self;
-    pub fn with<S: Service>(self, svc: S) -> Self;
-    pub fn tick(&mut self);
-    pub fn run(&mut self) -> !;
-}
-```
-
-**Rules:** `dt` is always `Fx` (fixed-point) and always `1/60`. Do not accept variable `dt`.
+Contract: `crates/kernel/AGENTS.md`. `dt` is always `Fx` and always `1/60`; the
+kernel knows no game logic (4.1).
 
 ### 7.2 `world`
 
-```rust
-pub trait EntityFactory: Send + Sync {
-    fn id(&self) -> EntityKindId;
-    fn build(&self, data: &EntityData, ctx: &mut BuildCtx) -> Entity;
-    fn schema(&self) -> &Schema;
-    fn persistence(&self) -> Persistence;
-}
-
-pub enum Persistence {
-    Rebuild,    // Rebuild on hot reload (walls, decorations)
-    Preserve,   // Preserve state, only update properties (pickups)
-    Persistent, // Never unload (player, camera)
-}
-
-pub struct World {
-    entities: SlotMap<EntityId, Entity>,
-    kind_index: HashMap<EntityKindId, Vec<EntityId>>,
-    // ...
-}
-```
-
-**All map entities must have stable IDs.** Rule: `blake3(area_id || room_name || kind_id || x || y)` take first 8 bytes.
+Contract: `crates/world/AGENTS.md`. Every map entity has a stable ID:
+`blake3(area_id || room_name || kind_id || x || y)`, first 8 bytes.
 
 ### 7.3 `map`
 
-```rust
-pub struct Map {
-    pub area: String,
-    pub rooms: Vec<Room>,
-    pub sync_rules: Vec<SyncRule>,
-}
-
-pub struct Room {
-    pub name: String,
-    pub bounds: Rect,
-    pub tiles: Tileset,
-    pub bg: Tileset,
-    pub entities: Vec<EntityData>,
-    pub triggers: Vec<TriggerData>,
-    pub script: Option<PathBuf>,
-}
-```
-
-**`.map` format:** custom binary (`bincode`) with a version header. **Full normative spec: ROADMAP Appendix E** - container layout, encoding rules, field schema, identity rules, versioning/migration policy, and the known defect list.
-
-Two rules that follow from the spec and are easy to get wrong:
-
-- **Backward compatibility requires explicit migration functions.** `bincode` is not self-describing, so `#[serde(default)]` never fires and *adding a field breaks every existing file*. Any schema change is a `MAP_VERSION` bump plus a chained `v_n -> v_{n+1}` migration plus a golden fixture.
-- **Serialisation must be byte-deterministic.** Property maps use `BTreeMap`, never `HashMap` - otherwise the same map hashes differently run to run and content hashing is impossible.
+Contract: `crates/map/AGENTS.md`. The format is normative in ROADMAP Appendix E;
+a schema change is a `MAP_VERSION` bump + chained migration + golden fixture.
 
 ### 7.4 `reload`
 
-```rust
-pub enum Patch {
-    AddEntity(EntityData),
-    RemoveEntity(EntityId),
-    UpdateEntity { id: EntityId, props: Props },
-    MoveEntity { id: EntityId, pos: Vec2 },
-    ReplaceTiles(Tileset),
-    UpdateSync(Vec<SyncRule>),
-}
-
-impl Reload {
-    pub fn apply(&mut self, world: &mut World, patch: Vec<Patch>) -> Result<(), ReloadError>;
-}
-```
-
-**Conflict resolution strategy (in order):**
-
-1. Player overlaps with newly added entity -> push player out (`world.resolve_overlap`).
-2. Referenced ID no longer exists -> log warning and skip that patch entry.
-3. Room bounds shrink and player is now outside -> log error and roll back the entire patch.
+Contract: `crates/reload/AGENTS.md`. Hot reload preserves player and carried
+state and never restarts the process (4.3).
 
 ### 7.5 `script`
 
-```rust
-pub struct CutsceneBridge {
-    pending: VecDeque<SimCommand>,
-    active: Vec<ActiveCommand>,
-}
-
-pub enum SimCommand {
-    DummyWalkTo { actor: EntityId, target: Vec2, duration: f32 },
-    SetPlayerState(PlayerState),
-    CameraZoom { target: Vec2, zoom: f32, duration: f32 },
-    SpawnActor { kind: ActorKind, pos: Vec2 },
-}
-```
-
-**Lua must never directly manipulate `World`.** All side effects go through `SimCommand` queued to the bridge and consumed by the simulation on the next frame.
+Contract: `crates/script/AGENTS.md`. Lua queues `SimCommand`; it never touches
+`World` or physics directly (4.5).
 
 ## 8. Performance Budget
 
@@ -349,7 +280,7 @@ Target frame time: 16.67ms (60 FPS). Budgets:
 | Stage | Budget | Monitoring |
 |---|---|---|
 | Input sampling | < 0.1ms | `tracing::span` |
-| Simulation tick | < 2ms | `cargo bench -p releste-world` |
+| Simulation tick | < 2ms | `tracing::span` |
 | Lua cutscene | < 0.5ms | `mlua` internal timing |
 | Render submission | < 4ms | `wgpu` timestamp query |
 | Audio | < 0.5ms | kira mixer callback timing |
@@ -378,7 +309,7 @@ This is the core capability of the project. **No PR may regress it.**
 2. `reload` crate's `FileWatcher` triggers (100ms debounce).
 3. `map` crate parses the new file.
 4. `reload::diff(old, new)` generates `Vec<Patch>`.
-5. `reload::apply(world, patch)` applies the patches:
+5. `Reload::apply(&mut world, patches)` applies the batch:
    - Player/carried state preserved.
    - Static entities diffed by ID.
    - Conflicts handled per 7.4.
@@ -389,69 +320,30 @@ This is the core capability of the project. **No PR may regress it.**
 
 ## 11. Cooperative Networking Protocol
 
-Client-authoritative, server relay. Message types:
-
-```rust
-pub enum Up {
-    Avatar(AvatarState),                 // high frequency, unreliable
-    SyncEvent(SyncEvent),                // low frequency, reliable
-    CarryRequest { target: PlayerId, mode: CarryMode },
-    CarryAccept { initiator: PlayerId },
-    CarryEnd { initiator: PlayerId },
-}
-
-pub enum Down {
-    Avatar(PlayerId, AvatarState),
-    SyncEvent(PlayerId, SyncEvent),
-    CarryRequest(PlayerId, CarryMode),
-    // ...
-}
-
-pub enum CarryMode {
-    Grab,    // hold and follow
-    Tether,  // elastic rope
-    Ride,    // ride on top
-    Launch,  // throw
-}
-```
-
-**Carried entity disables local collision** - this is the technical key to "carry-through-wall" behavior. See `crates/net-client/src/carry.rs`.
+Client-authoritative, server relay; synchronization is opt-in (4.4). Message
+enums, `CarryMode` and the carry rules live in `crates/net-client/AGENTS.md`.
 
 ## 12. Asset Pipeline
 
-**Convert once offline; do not do this at runtime.**
+**Convert once offline; do not do this at runtime.** Original formats never
+reach `crates/` (4.6). The mapping, `.atlas` layout, `--flat` rule and bank
+decoding contract live in `tools/content-pipeline/AGENTS.md`.
 
-```
-assets-src/                   assets/
-  Graphics/Atlases/    ->        atlas/*.atlas
-  Maps/*.bin           ->        maps/*.map
-  Dialog/*.txt         ->        dialog/*.toml
-  Fonts/*.fnt          ->        fonts/*.font
-  FMOD/Desktop/*.bank  ->        audio/samples/*.ogg + audio/events.toml
-                               (FSB5 streams decoded by `bank-extract`; the FEV
-                               event graph is flattened to declarative data -
-                               see docs/audio-de-fmod.md; banks never ship)
-```
+## 13. Status Lives in `docs/`
 
-`.atlas` format: one PNG + one TOML (sprite list, rect, offset, origin).
+This file is **normative**: it states what must be true, not what is implemented
+today. Implementation status, open TODOs, known defects and "not done yet"
+caveats live in `docs/implementation-status.md` (per subsystem) and the phases in
+`ROADMAP.md`.
 
-**Do not** parse `.meta`, `.xnb`, or `.bin` at runtime. These only appear in `content-pipeline`.
-
-## 13. TODOs / Known Issues
-
-- [ ] `content-pipeline`: per-sprite `.data` payloads are copied verbatim - packed pages are already decoded to PNG by the pixel-RLE decoder (`tools/content-pipeline/src/data.rs`); the remaining atlases need a multi-page packer plus runtime per-sprite texture binding
-- [ ] Hot reload: reload Lua chunk separately (currently reloads whole room/map context)
-- [ ] Carry protocol: disconnect handling
-- [ ] Server: heartbeat and timeout
-- [ ] Editor: schema auto-panel performance for large rooms (hundreds of entities)
-- [ ] wgpu: MSAA and visual parity with original Celeste
-- [ ] Tooling parity with the three reference projects (deferred; pull the
-  checkouts in `references/` before starting, they are gitignored): **CelesteTAS**
-  (TAS input record/playback, savestates, frame advance, hitbox/trigger overlays),
-  **ExtendedVariantMode** (the variant/modifier system with presets) and
-  **desk-madeline** (running mods outside the full game). None of them can land
-  before the player is a data-driven entity and the rebinding UI exists - see the
-  architecture notes in section 7.2. `nix flake check` must stay green.
+- Do not add checkboxes, status tables, dates, counts or "currently / not yet"
+  notes to this file.
+- State the required end state here; record the gap in `docs/` and link it from
+  the code or design note that owns the gap.
+- When a rule cannot be met yet, implement the smallest real step, keep the rule,
+  and add an honest row to `docs/implementation-status.md` in the same commit.
+- A test, hook or CI check is the only proof a rule holds; if none can express
+  the rule, say so explicitly in the section that states it.
 
 ## 14. References
 

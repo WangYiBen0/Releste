@@ -18,7 +18,7 @@ use thiserror::Error;
 /// `tools/content-pipeline` decodes packed `.data` pages into PNG offline, so
 /// in practice a descriptor carries [`TextureKind::Png`]. The remaining variants
 /// describe raw `Celeste` `.data` payloads that are copied verbatim and are **not**
-/// pixel-RLE-decoded by the pipeline yet (AGENTS.md 13).
+/// pixel-RLE-decoded by the pipeline yet (see `docs/implementation-status.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextureKind {

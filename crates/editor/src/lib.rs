@@ -20,7 +20,7 @@
 //! - [ ] Dragging the tile brush outside the bounds neither crashes nor writes
 //!   out of bounds
 //! - [ ] Schema panel generation stays smooth with hundreds of entities
-//!   (AGENTS.md 13 item)
+//!   (tracked in `docs/implementation-status.md`)
 //! - [ ] After saving, `releste-reload` takes effect without a restart
 //! - [ ] Switching the language in the menu re-renders every label immediately,
 //!   with no restart and no leftover text in the old language

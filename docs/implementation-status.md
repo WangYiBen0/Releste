@@ -104,7 +104,7 @@ once per kind.
 | System | Status | Notes |
 |---|---|---|
 | kira mixer + decoded samples | done | `crates/audio` |
-| FMOD plugin path | optional | User-provided library only (AGENTS.md 4.7) |
+| FMOD plugin path | **no** | AGENTS.md 4.7 requires an optional runtime plugin at `plugins-src/audio-fmod/`. Today FMOD is still a compile-time `fmod` feature of `crates/audio`, force-enabled by `crates/game` on non-wasm; the relocation is step 5 of `docs/audio-de-fmod.md` 6. |
 | Positional / snapshot / ducking | **no** | Vanilla leans on FMOD snapshots. |
 
 ---
@@ -181,8 +181,50 @@ rather than by `plugin-host`, so it shares neither the ABI nor the registry.
 ---
 
 
+## Pipeline, tests and tooling
+
+This is the state home for the gaps that are **not** subsystem behaviour: the
+asset pipeline, the test/bench scaffolding and the deferred tooling. AGENTS.md 13
+is rules-only and points here.
+
+| System | Status | Notes |
+|---|---|---|
+| Atlas conversion (`PackerNoAtlas`) | partial | Packed pages (`AtlasData.Packer`) are pixel-RLE decoded to PNG at build time (`tools/content-pipeline/src/data.rs`). Per-sprite pages are still copied as raw `.data`; needs a multi-page packer plus runtime per-sprite texture binding. |
+| Font conversion | **no** | `Fonts/*.fnt` is not converted to `resources/<ns>/fonts/*.font`; the editor loads system fonts (`crates/editor/src/fonts.rs`). |
+| FMOD bank conversion | **no** | `copy_banks` copies the seven `.bank` files verbatim into `resources/<ns>/audio/` (~650 MB). The target is FSB5 -> `samples/*.ogg` + `events.toml` (ROADMAP 7.2, `docs/audio-de-fmod.md`). |
+| Property tests (`kernel`, `reload`) | **no** | `proptest` is a workspace dependency, but no property test exists. AGENTS.md 9 still requires them. |
+| Benchmarks | **no** | No `cargo bench` target; the AGENTS.md 8 budgets are targets, not measurements. |
+| Lua chunk hot reload | **no** | A reload rebuilds the whole room/map context; the Lua chunk is not reloaded separately. |
+| Carry protocol disconnect | **no** | `crates/net-client/src/carry.rs` does not handle a peer leaving mid-carry. |
+| Server heartbeat / timeout | **no** | Liveness is not tracked; the server only polls with `recv_timeout`. |
+| Editor schema panel at scale | unknown | Form descriptions are cacheable; not measured with hundreds of entities (`crates/editor/src/schema_panel.rs`). |
+| MSAA / visual parity | **no** | No MSAA; the missing render passes are listed under Rendering above. |
+| Tooling parity | **no** | CelesteTAS (TAS replay, savestates, overlays), ExtendedVariantMode and desk-madeline are deferred. Prerequisites: a data-driven player and the rebinding UI (AGENTS.md 7.2). The checkouts live only in `references/`. |
+
+### Last full pipeline run
+
+Validated against every vanilla Celeste asset, with the runtime loaders reading
+the output back:
+
+```
+atlases           : 22
+sprites           : 8371
+dialogs           : 10
+dialog entries    : 5450
+maps              : 27
+rooms             : 824
+entities          : 56440
+FMOD banks copied : 7
+verified          : 27 maps, 824 rooms, 56440 entities reload OK
+```
+
+The bank line records the **current** verbatim copy; the Phase 7 decode required
+by AGENTS.md 12 will change it.
+
+---
+
 ## How to keep this honest
 
 When you implement part of something, update the row in the same commit. When you
 notice a system draws without simulating, add it here rather than leaving it to be
-discovered by a player.
+discovered by a player. Status belongs here, never in `AGENTS.md`.

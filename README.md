@@ -90,24 +90,27 @@ intentionally producing the legacy layout.
 
 ## Crate layout
 
-| Crate                    | Responsibility                                       | Status              |
-| ------------------------ | ---------------------------------------------------- | ------------------- |
-| `crates/math`            | fixed-point `Fx` (16.16), `Vec2`, `Rect`             | yes                  |
-| `crates/kernel`          | `Service`, `EventBus`, `FrameId`, main loop          | yes                  |
-| `crates/world`           | ECS, stable entity IDs, Schema, overlap resolution   | yes                  |
-| `crates/map`             | `.map` binary format (version header), diff          | yes                  |
-| `crates/reload`          | FileWatcher (debounce), Patch, rollback              | yes                  |
-| `crates/input`           | virtual buttons, edge detection, input buffering     | yes                  |
-| `crates/script`          | `CutsceneBridge`, `SimCommand` queue                 | yes                  |
-| `crates/render`          | camera, atlases, batching, wgpu backend              | yes                  |
-| `crates/audio`           | bus mixing, per-tick command dispatch, priority preemption, FMOD backend | yes |
-| `crates/net-client`      | collaboration protocol, carry state machine, session interpolation | yes |
-| `crates/net-server`      | pure relay (does not understand map content)         | yes                  |
-| `crates/plugin-host`     | `.so` plugin loader: manifest, Fiber, scope, registry, ABI | yes             |
-| `crates/game`            | the `releste` binary: window loop, sim, plugin boot, map hot-reload | [~] |
-| `crates/editor`          | egui editor, auto-generated Schema panels, undo stack | yes                 |
-| `tools/content-pipeline` | vanilla assets -> engine formats                     | yes                  |
-| `plugins-src/clock`      | sample standalone plugin (cdylib built against the ABI) | yes               |
+| Crate                    | Responsibility                                       |
+| ------------------------ | ---------------------------------------------------- |
+| `crates/math`            | fixed-point `Fx` (16.16), `Vec2`, `Rect`             |
+| `crates/kernel`          | `Service`, `EventBus`, `FrameId`, main loop          |
+| `crates/world`           | ECS, stable entity IDs, Schema, overlap resolution   |
+| `crates/map`             | `.map` binary format (version header), diff          |
+| `crates/reload`          | FileWatcher (debounce), Patch, rollback              |
+| `crates/input`           | virtual buttons, edge detection, input buffering     |
+| `crates/script`          | `CutsceneBridge`, `SimCommand` queue                 |
+| `crates/render`          | camera, atlases, batching, wgpu backend              |
+| `crates/audio`           | bus mixing, per-tick command dispatch, priority preemption, FMOD backend |
+| `crates/net-client`      | collaboration protocol, carry state machine, session interpolation |
+| `crates/net-server`      | pure relay (does not understand map content)         |
+| `crates/plugin-host`     | `.so` plugin loader: manifest, Fiber, scope, registry, ABI |
+| `crates/game`            | the `releste` binary: window loop, sim, plugin boot, map hot-reload |
+| `crates/editor`          | egui editor, auto-generated Schema panels, undo stack |
+| `tools/content-pipeline` | vanilla assets -> engine formats                     |
+| `plugins-src/clock`      | sample standalone plugin (cdylib built against the ABI) |
+
+`crates/game` is the integration crate; the subsystems it does not yet simulate
+are listed in [`docs/implementation-status.md`](docs/implementation-status.md).
 
 ## Debugging (LLM-friendly tools)
 
@@ -212,22 +215,12 @@ Key names are winit `KeyCode` names and bind by physical position (vanilla
   `--config`/`RELESTE_CONFIG_FILE`, never `<root>/settings.toml`, which may live
   in a read-only install directory.
 
-## Measured results
+## Measured pipeline output
 
-`releste-content-pipeline` runs end to end over **every vanilla Celeste asset**, and the
-output is read back and validated by the runtime loaders:
-
-```
-atlases           : 22
-sprites           : 8371
-dialogs           : 10
-dialog entries    : 5450
-maps              : 27
-rooms             : 824
-entities          : 56440
-FMOD banks copied : 7
-verified          : 27 maps, 824 rooms, 56440 entities reload OK
-```
+The conversion is validated end to end over every vanilla Celeste asset, and the
+runtime loaders read the output back. The counts from the last full run are
+recorded in
+[`docs/implementation-status.md`](docs/implementation-status.md).
 
 ## What the repository does not contain
 
@@ -294,35 +287,14 @@ Without the `fmod` feature the engine uses `NullBackend`, and the **mixing logic
 (preemption / bus volume) remains fully functional and test-covered**. Audio
 commands are drained once per game tick; repeated events are not deduplicated.
 
-### The full pipeline has been verified against vanilla Celeste libraries
+### Verifying against vanilla Celeste libraries
 
 `crates/audio/src/fmod_studio.rs` is a hand-written FMOD Studio binding built on
-`libloading` (symbols resolved at run time, no link-time dependency). Measured
-against `references/Celeste/lib64/`:
-
-| Library                     | Architecture | Generation  | Usable           |
-| --------------------------- | ------------ | ----------- | ---------------- |
-| `lib64/libfmodstudio.so.10` | x86-64       | Studio      | yes               |
-| `lib64/libfmod.so.10`       | x86-64       | Ex / low-level | yes            |
-| `lib/libfmod.so.10` (32-bit)| i386         | 3.x         | no see above     |
-
-The complete sequence exercised with `libfmodstudio.so.10`:
-
-```
-Studio_System_Create(headerversion=0x00011014) -> 0
-Studio_System_Initialize                        -> 0
-LoadBankFile(Master Bank.bank)                  -> 0
-LoadBankFile(Master Bank.strings.bank)          -> 0
-LoadBankFile(sfx.bank)                          -> 0   (527 entries)
-GetEvent(event:/char/badeline/boss_prefight_getup) -> 0
-EventDescription_CreateInstance                 -> 0
-EventInstance_Start                             -> 0
-System_Update                                   -> 0
-```
-
-In other words: **banks produced by the content pipeline load and play in real
-FMOD Studio**. (21 of those 527 entries are `snapshot:/...`, which are FMOD
-mixing snapshots rather than events.)
+`libloading` (symbols resolved at run time, no link-time dependency). It has been
+exercised end to end against the vanilla `libfmodstudio.so.10`: create,
+initialize, load the master / sfx banks and start an event. The measured library
+table and the exact call sequence live in
+[`docs/audio-de-fmod.md`](docs/audio-de-fmod.md), section 7.
 
 The headerversion is not hardcoded: different FMOD releases number it
 differently, so `KNOWN_HEADER_VERSIONS` is tried newest to oldest and the one
@@ -352,15 +324,14 @@ and consumed by the simulation on the next frame.
 
 See [`maps/example_cutscene.lua`](maps/example_cutscene.lua).
 
-## Crunch / `.data` payloads (AGENTS.md 13 TODO)
+## Crunch / `.data` payloads
 
 The vanilla `.data` payloads are **not Crunch** - Monocle's `Crunch*` branches
 actually read `.png`. They are per-command **pixel RLE**, and
 `tools/content-pipeline/src/data.rs` decodes the *packed* atlas pages
-(`AtlasData.Packer`) to PNG at build time, so those render directly. The
-`PackerNoAtlas` per-sprite pages are still payload-copied (multi-page packer +
-per-sprite texture binding not done). The pipeline reports exactly which
-textures still need decoding.
+(`AtlasData.Packer`) to PNG at build time. Which pages are decoded and which are
+still copied is tracked in
+[`docs/implementation-status.md`](docs/implementation-status.md).
 
 ## Core invariants
 

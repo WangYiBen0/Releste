@@ -12,10 +12,12 @@ FMOD is not just a licensing wart; it structurally breaks three of the four
 project goals (AGENTS.md 1):
 
 1. "Reuse original assets, convert once offline" is violated in spirit
-   today. AGENTS.md 12 copies the 7 .bank files as-is into the asset tree
-   (650 MB). The "engine-native format at runtime" is, for audio, a
-   proprietary container that only a proprietary runtime can interpret.
-   Every other pipeline output is ours.
+   while the banks are copied verbatim. AGENTS.md 12 requires decoding them at
+   build time; until `copy_banks` is replaced, the 7 .bank files still land in
+   the asset tree as-is (650 MB, tracked in `docs/implementation-status.md`).
+   The "engine-native format at runtime" is, for audio, a proprietary container
+   that only a proprietary runtime can interpret. Every other pipeline output is
+   ours.
 2. Cross-platform is capped. FMOD ships no wasm32-unknown-unknown target,
    so the wasm goal (ROADMAP 3.2, rust-toolchain.toml target list) can
    never have audio while FMOD is the backend. crates/game/Cargo.toml
@@ -189,3 +191,32 @@ Code side: 784 unique event:/ paths referenced by vanilla, SFX.cs 780
 constants, 564 Audio.Play call sites in 175 files, 11 distinct snapshot
 paths, 9 buses, 3 VCAs, 31 distinct parameter names, 1 system.update per
 frame, 1024 max instances (Audio.cs:179).
+
+## 7. Measured against vanilla libraries (2026-12-13)
+
+`crates/audio/src/fmod_studio.rs` was exercised against
+`references/Celeste/lib64/`:
+
+| Library | Architecture | Generation | Usable |
+|---|---|---|---|
+| `lib64/libfmodstudio.so.10` | x86-64 | Studio | yes |
+| `lib64/libfmod.so.10` | x86-64 | Ex / low-level | yes |
+| `lib/libfmod.so.10` (32-bit) | i386 | 3.x | no (see the bitness trap above) |
+
+Complete sequence with `libfmodstudio.so.10`:
+
+```
+Studio_System_Create(headerversion=0x00011014) -> 0
+Studio_System_Initialize                        -> 0
+LoadBankFile(Master Bank.bank)                  -> 0
+LoadBankFile(Master Bank.strings.bank)          -> 0
+LoadBankFile(sfx.bank)                          -> 0   (527 entries)
+GetEvent(event:/char/badeline/boss_prefight_getup) -> 0
+EventDescription_CreateInstance                 -> 0
+EventInstance_Start                             -> 0
+System_Update                                   -> 0
+```
+
+Banks produced by the content pipeline load and play in real FMOD Studio.
+21 of those 527 entries are `snapshot:/...`, which are FMOD mixing snapshots
+rather than events.

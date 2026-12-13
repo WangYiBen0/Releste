@@ -12,7 +12,7 @@
 //! The vanilla `.data` is not Crunch but a per-command **pixel RLE**. `tools/content-pipeline`
 //! decodes it to PNG offline (`kind = "png"`); payloads the pipeline has not yet converted
 //! (per-sprite atlases) are skipped with a `warn` instead of rendering wrong content
-//! (AGENTS.md 13).
+//! (see `docs/implementation-status.md`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -47,7 +47,7 @@ pub enum RenderError {
     },
     #[error(
         "texture `{path}` uses {kind:?}, which is Crunch-compressed. \
-         Pixel decoding is not implemented yet (AGENTS.md 13). \
+         Pixel decoding is not implemented yet (see `docs/implementation-status.md`). \
          Re-export the atlas with PNG payloads in the content pipeline."
     )]
     UndecodableTexture { path: String, kind: TextureKind },

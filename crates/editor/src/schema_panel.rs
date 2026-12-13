@@ -5,7 +5,8 @@
 //! This module compiles a [`Schema`] into a reusable form description
 //! ([`FormField`] / [`WidgetKind`]) that the `ui` module then renders.
 //! Compilation and value extraction are pure and testable -- which also helps
-//! AGENTS.md 13's "hundreds-of-entities generation" (form descriptions are cacheable).
+//! the "hundreds-of-entities" target tracked in `docs/implementation-status.md`
+//! (form descriptions are cacheable).
 
 use std::collections::HashMap;
 

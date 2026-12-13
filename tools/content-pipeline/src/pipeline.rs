@@ -55,7 +55,8 @@ pub struct PipelineReport {
     pub banks_copied: usize,
     /// Number of `.data` textures already decoded to PNG offline.
     pub decoded_textures: usize,
-    /// Number of textures not yet transcoded and still copied as raw `.data` (see AGENTS.md 13).
+    /// Number of textures not yet transcoded and still copied as raw `.data`
+    /// (see `docs/implementation-status.md`).
     pub pending_textures: usize,
     /// Number of tileset definitions produced (`ForegroundTiles.xml` -> `tilesets.toml`).
     pub tilesets: usize,
@@ -259,7 +260,7 @@ impl Pipeline {
         if self.report.pending_textures > 0 {
             self.report.warn(format!(
                 "{} per-sprite `.data` payloads were copied verbatim; only packed atlases \
-                 are decoded to PNG so far (see AGENTS.md 13)",
+                 are decoded to PNG so far (see docs/implementation-status.md)",
                 self.report.pending_textures
             ));
         }
