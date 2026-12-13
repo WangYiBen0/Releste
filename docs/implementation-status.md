@@ -133,6 +133,14 @@ once per kind.
 
 ---
 
+## Developer console
+
+| System | Status | Notes |
+|---|---|---|
+| In-game console | done | The overlay draws the console as a pinned bottom input bar: the live prompt sits on the bottom row under a divider, the scrollback scrolls above it, and a Tab-completion hint row appears when the command word is ambiguous (`crates/game/src/overlay.rs`). Rows carry a styled render model - prompt, command word, arguments, output and completion spans - so the line reads like a TTY (`Console::render_rows`, `crates/game/src/console.rs`). The registry, history, reverse search and completion are shared with the headless shell; the registry keeps vanilla's command names and help text, and commands whose subsystem is absent say so instead of failing silently. Engine-native developer tool, not a Monocle port. |
+
+---
+
 ## Plugins
 
 Short answer to "which systems are not implemented as plugins": every system that

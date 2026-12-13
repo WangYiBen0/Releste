@@ -15,6 +15,7 @@
 //! with [`Camera::screen_to_world`], which is exact for the identity zoom the game runs at;
 //! the same round-trip is what makes a quad land on the pixel it was asked for.
 
+use crate::console::{ConsoleSpan, ConsoleStyle};
 use crate::player::PlayerPhase;
 use releste_math::{Fx, Vec2};
 use releste_render::{Camera, GpuRenderer, Layer, Sprite, SpriteDraw};
@@ -49,6 +50,16 @@ const PANEL: [f32; 4] = [0.0, 0.0, 0.0, 0.8];
 const TEXT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 /// A solid, collidable hitbox (vanilla draws those red).
 const HITBOX: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+/// Dimmed prompt color.
+const PROMPT: [f32; 4] = [0.55, 0.55, 0.55, 1.0];
+/// Command-word color.
+const COMMAND: [f32; 4] = [0.45, 0.85, 1.0, 1.0];
+/// Tab-completion candidate color.
+const COMPLETION: [f32; 4] = [1.0, 0.85, 0.4, 1.0];
+/// Divider between the scrollback and the pinned input bar.
+const BAR_LINE: [f32; 4] = [0.25, 0.25, 0.25, 1.0];
+/// Rows the console region holds: the pinned input bar plus the scrollback above it.
+const CONSOLE_ROWS: usize = 7;
 
 /// Append this frame's overlay draws (hitbox + readout) to `out`.
 ///
@@ -133,15 +144,19 @@ pub(crate) fn push_overlay(
         }
     }
 
-    // The interactive console is rendered in the same base-pixel coordinate system
-    // as the readout. Keep it below the readout rather than replacing the hitbox.
+    // The interactive console is rendered in the same base-pixel coordinate system as
+    // the readout, as a pinned input bar: the live prompt is always on the bottom row,
+    // the scrollback scrolls above it, and a Tab-completion hint row sits between the
+    // two when the registry leaves the command word ambiguous.
     if console.is_open() {
-        let console_lines = console.render_lines();
-        let visible = 6usize;
-        let start = console_lines.len().saturating_sub(visible);
-        let rows = console_lines.len().min(visible) as f32;
-        let panel_y = 180.0 - PAD * 2.0 - rows * LINE_H;
-        let panel_h = PAD * 2.0 + rows * LINE_H;
+        let rows = console.render_rows();
+        let completion = console.completion_candidates();
+        let show_completion = completion.len() > 1;
+        let completion_rows = usize::from(show_completion);
+        let scrollback = rows.len().saturating_sub(1);
+        let content_rows = scrollback.min(CONSOLE_ROWS - completion_rows);
+        let panel_h = PAD * 2.0 + (content_rows + completion_rows) as f32 * LINE_H;
+        let panel_y = 180.0 - panel_h;
         screen_quad(
             out,
             camera,
@@ -154,46 +169,90 @@ pub(crate) fn push_overlay(
             panel_h,
             PANEL,
         );
-        // The cursor is a block, like a terminal: it sits under the char the next typed
-        // character would push right, and at the end of the line it follows the last char.
-        let cursor_col = {
-            let current = console_lines.len().saturating_sub(1);
-            if current >= start {
-                Some((current - start, console.cursor()))
-            } else {
-                None
-            }
-        };
-        for (row, line) in console_lines.iter().skip(start).enumerate() {
-            let y = panel_y + PAD + row as f32 * LINE_H;
-            for (col, ch) in line.chars().enumerate() {
-                let Some(cell) = glyph_cell(ch) else {
-                    continue;
-                };
-                let uv = glyph_uv(font_sprite, cell, tex);
-                let x = PAD + col as f32 * ADVANCE;
-                screen_quad(
-                    out, camera, font_atlas, uv, zoom, x, y, GLYPH_W, GLYPH_H, TEXT,
-                );
-            }
-            if let Some((cursor_row, cursor_col)) = cursor_col {
-                if row == cursor_row {
-                    // Underscore the char at the cursor; past the end, a trailing block.
-                    let x = PAD + cursor_col as f32 * ADVANCE;
-                    screen_quad(
-                        out,
-                        camera,
-                        pixel_atlas,
-                        pixel_uv,
-                        zoom,
-                        x,
-                        y + GLYPH_H,
-                        GLYPH_W,
-                        1.0,
-                        TEXT,
-                    );
-                }
-            }
+        let row_y = panel_y + PAD;
+        for (index, row) in rows
+            .iter()
+            .skip(scrollback - content_rows)
+            .take(content_rows)
+            .enumerate()
+        {
+            draw_styled_row(
+                out,
+                camera,
+                font_atlas,
+                font_sprite,
+                tex,
+                zoom,
+                PAD,
+                row_y + index as f32 * LINE_H,
+                &row.spans,
+            );
+        }
+        if show_completion {
+            let hint = ConsoleSpan {
+                text: fit_text(&completion.join("  "), 30),
+                style: ConsoleStyle::Completion,
+            };
+            let index = content_rows;
+            draw_styled_row(
+                out,
+                camera,
+                font_atlas,
+                font_sprite,
+                tex,
+                zoom,
+                PAD,
+                row_y + index as f32 * LINE_H,
+                &[hint],
+            );
+        }
+        // The input bar sits on the bottom row, separated from the scrollback by a rule.
+        let bar_y = row_y + (content_rows + completion_rows) as f32 * LINE_H;
+        screen_quad(
+            out,
+            camera,
+            pixel_atlas,
+            pixel_uv,
+            zoom,
+            PAD,
+            bar_y,
+            320.0 - PAD * 2.0,
+            1.0,
+            BAR_LINE,
+        );
+        if let Some(live) = rows.last() {
+            draw_styled_row(
+                out,
+                camera,
+                font_atlas,
+                font_sprite,
+                tex,
+                zoom,
+                PAD,
+                bar_y + 1.0,
+                &live.spans,
+            );
+            // The cursor is a block, like a terminal: it sits under the char the next
+            // typed character would push right, and at the end of the line it follows the
+            // last char. The prompt occupies the first span, so it is added to the column.
+            let prompt_len = live
+                .spans
+                .first()
+                .map(|span| span.text.chars().count())
+                .unwrap_or(0);
+            let cursor_x = PAD + (prompt_len + console.cursor()) as f32 * ADVANCE;
+            screen_quad(
+                out,
+                camera,
+                pixel_atlas,
+                pixel_uv,
+                zoom,
+                cursor_x,
+                bar_y + 1.0 + GLYPH_H,
+                GLYPH_W,
+                1.0,
+                TEXT,
+            );
         }
     }
 
@@ -303,6 +362,54 @@ fn glyph_uv(font: &Sprite, cell: usize, tex: Vec2) -> ((f32, f32), (f32, f32)) {
     )
 }
 
+/// Map a console style to its overlay color.
+fn console_color(style: ConsoleStyle) -> [f32; 4] {
+    match style {
+        ConsoleStyle::Prompt => PROMPT,
+        ConsoleStyle::Command => COMMAND,
+        ConsoleStyle::Argument | ConsoleStyle::Output => TEXT,
+        ConsoleStyle::Completion => COMPLETION,
+    }
+}
+
+/// Draw one styled console row, advancing a flat 4px per glyph like vanilla's print.
+#[allow(clippy::too_many_arguments)]
+fn draw_styled_row(
+    out: &mut Vec<SpriteDraw>,
+    camera: &Camera,
+    font_atlas: u32,
+    font_sprite: &Sprite,
+    tex: Vec2,
+    zoom: Fx,
+    x: f32,
+    y: f32,
+    spans: &[ConsoleSpan],
+) {
+    let mut x = x;
+    for span in spans {
+        let color = console_color(span.style);
+        for ch in span.text.chars() {
+            let Some(cell) = glyph_cell(ch) else {
+                continue;
+            };
+            let uv = glyph_uv(font_sprite, cell, tex);
+            screen_quad(
+                out, camera, font_atlas, uv, zoom, x, y, GLYPH_W, GLYPH_H, color,
+            );
+            x += ADVANCE;
+        }
+    }
+}
+
+/// Fit text into at most max glyph columns, marking a cut with a trailing ellipsis.
+fn fit_text(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let keep = max.saturating_sub(2);
+    let head: String = text.chars().take(keep).collect();
+    format!("{head}..")
+}
 /// Push a one-pixel hollow box around `rect` (vanilla `Draw.HollowRect`): four edges, and
 /// the far edges are inset by one pixel so they stay inside the rectangle.
 #[allow(clippy::too_many_arguments)]

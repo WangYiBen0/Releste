@@ -24,7 +24,7 @@
 //!
 //! The headless shell (`releste --headless --commands`) has no window and no sprite
 //! batch, so the console must not depend on rendering. It lives here, and
-//! [`crate::overlay`] only draws [`Console::render_lines`].
+//! [`crate::overlay`] only draws [`Console::render_rows`].
 
 use std::collections::VecDeque;
 
@@ -605,10 +605,47 @@ pub struct Outcome {
     pub ok: bool,
 }
 
+/// Color role of one run of console text.
+///
+/// The in-game console is drawn as a styled TTY, not a flat text block: the prompt, the
+/// command word, its arguments and the Tab-completion candidates each get their own
+/// color so a command can be read at a glance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleStyle {
+    /// The `> ` prompt, or the reverse-search prompt.
+    Prompt,
+    /// The command word.
+    Command,
+    /// The arguments after the command word.
+    Argument,
+    /// Scrollback output.
+    Output,
+    /// The Tab-completion candidate list.
+    Completion,
+}
+
+/// One contiguous run of text drawn with a single style.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleSpan {
+    /// The text of the run.
+    pub text: String,
+    /// The style to draw it with.
+    pub style: ConsoleStyle,
+}
+
+/// One console row: the styled runs it is made of, and whether it is the live input line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleRow {
+    /// The styled runs, in order.
+    pub spans: Vec<ConsoleSpan>,
+    /// True for the line being edited, which the renderer pins to the bottom input bar.
+    pub live: bool,
+}
+
 /// Line-editing state plus scrollback.
 ///
-/// Rendering-agnostic and winit-agnostic: [`Console::render_lines`] returns the visible
-/// rows, and the overlay turns those into sprites.
+/// Rendering-agnostic and winit-agnostic: [`Console::render_rows`] returns the styled
+/// visible rows, and the overlay turns those into sprites.
 #[derive(Debug, Clone, Default)]
 pub struct Console {
     open: bool,
@@ -674,16 +711,41 @@ impl Console {
         self.cursor
     }
 
-    /// Scrollback + the line being edited, newest last.
-    pub fn render_lines(&self) -> Vec<String> {
-        let mut lines: Vec<String> = self.echo.iter().cloned().collect();
-        let mut prompt = match self.search_query() {
-            Some(query) => format!("(reverse-search: {query}) "),
-            None => String::from("> "),
-        };
-        prompt.push_str(&self.input);
-        lines.push(prompt);
-        lines
+    /// The console's visible rows: the scrollback, then the live input line.
+    ///
+    /// Scrollback entries that echo a submitted command are split into prompt, command and
+    /// argument spans; output lines stay plain. The overlay draws each span in its own color.
+    pub fn render_rows(&self) -> Vec<ConsoleRow> {
+        let mut rows: Vec<ConsoleRow> = self
+            .echo
+            .iter()
+            .map(|line| ConsoleRow {
+                spans: style_line(line),
+                live: false,
+            })
+            .collect();
+        rows.push(ConsoleRow {
+            spans: style_input(self),
+            live: true,
+        });
+        rows
+    }
+
+    /// The command-word candidates for the line being edited.
+    ///
+    /// The overlay lists them next to the input bar when Tab cannot disambiguate on its
+    /// own. Only the command position is completed: the candidates are the registry
+    /// entries whose name starts with the current command word, and the list is empty when
+    /// the cursor is past the first word (or the word is empty).
+    pub fn completion_candidates(&self) -> Vec<String> {
+        let (word, at_start) = self.current_word();
+        if !at_start || word.is_empty() {
+            return Vec::new();
+        }
+        completions(&word)
+            .into_iter()
+            .map(|command| command.name.to_string())
+            .collect()
     }
 
     /// Append a printable run at the cursor.
@@ -1271,6 +1333,78 @@ impl Console {
     }
 }
 
+/// Split one scrollback line into styled spans.
+///
+/// Echoed command lines keep their prompt and split the remainder into the command
+/// word and its arguments; output lines are plain.
+fn style_line(line: &str) -> Vec<ConsoleSpan> {
+    match line.strip_prefix("> ") {
+        Some(rest) => style_command(rest),
+        None => vec![ConsoleSpan {
+            text: line.to_string(),
+            style: ConsoleStyle::Output,
+        }],
+    }
+}
+
+/// Split a prompt-prefixed command line into prompt, command and argument spans.
+///
+/// The split is on the first whitespace only, so an argument that itself contains spaces
+/// stays one styled run.
+fn style_command(rest: &str) -> Vec<ConsoleSpan> {
+    let mut spans = vec![ConsoleSpan {
+        text: "> ".to_string(),
+        style: ConsoleStyle::Prompt,
+    }];
+    match rest.find(char::is_whitespace) {
+        Some(index) => {
+            spans.push(ConsoleSpan {
+                text: rest[..index].to_string(),
+                style: ConsoleStyle::Command,
+            });
+            spans.push(ConsoleSpan {
+                text: rest[index..].to_string(),
+                style: ConsoleStyle::Argument,
+            });
+        }
+        None => spans.push(ConsoleSpan {
+            text: rest.to_string(),
+            style: ConsoleStyle::Command,
+        }),
+    }
+    spans
+}
+
+/// Style the live input line, using the reverse-search prompt when searching.
+fn style_input(console: &Console) -> Vec<ConsoleSpan> {
+    let prompt = match console.search_query() {
+        Some(query) => format!("(reverse-search: {query}) "),
+        None => String::from("> "),
+    };
+    let mut spans = vec![ConsoleSpan {
+        text: prompt,
+        style: ConsoleStyle::Prompt,
+    }];
+    let input = console.input();
+    match input.find(char::is_whitespace) {
+        Some(index) => {
+            spans.push(ConsoleSpan {
+                text: input[..index].to_string(),
+                style: ConsoleStyle::Command,
+            });
+            spans.push(ConsoleSpan {
+                text: input[index..].to_string(),
+                style: ConsoleStyle::Argument,
+            });
+        }
+        None => spans.push(ConsoleSpan {
+            text: input.to_string(),
+            style: ConsoleStyle::Command,
+        }),
+    }
+    spans
+}
+
 /// The command names, sorted, as vanilla's `help` lists them.
 ///
 /// Vanilla builds `sorted` from the registry dictionary and prints it joined with
@@ -1814,5 +1948,88 @@ mod tests {
             };
             assert!(flag, "{line} must ask for its report");
         }
+    }
+
+    /// The styled render model splits an echoed command line into prompt, command and
+    /// argument spans, and keeps output lines plain.
+    #[test]
+    fn render_rows_styles_echoed_commands_and_output() {
+        let mut c = Console::new();
+        c.insert("overlay on");
+        c.submit();
+        c.echo_line("room lvl_t");
+        let rows = c.render_rows();
+
+        let echo = &rows[0];
+        assert!(!echo.live);
+        assert_eq!(
+            echo.spans.iter().map(|s| s.style).collect::<Vec<_>>(),
+            vec![
+                ConsoleStyle::Prompt,
+                ConsoleStyle::Command,
+                ConsoleStyle::Argument
+            ]
+        );
+        assert_eq!(echo.spans[0].text, "> ");
+        assert_eq!(echo.spans[1].text, "overlay");
+        assert_eq!(echo.spans[2].text, " on");
+
+        assert_eq!(rows[1].spans.len(), 1);
+        assert_eq!(rows[1].spans[0].style, ConsoleStyle::Output);
+
+        let live = rows.last().expect("the live row");
+        assert!(live.live);
+        assert_eq!(live.spans[0].text, "> ");
+        assert_eq!(live.spans[1].style, ConsoleStyle::Command);
+    }
+
+    /// The live line styles the command word and its arguments the same way an echoed
+    /// command is styled.
+    #[test]
+    fn render_rows_styles_the_live_input() {
+        let mut c = Console::new();
+        c.insert("help lighting");
+        let rows = c.render_rows();
+        let live = rows.last().expect("the live row");
+        assert_eq!(
+            live.spans.iter().map(|s| s.style).collect::<Vec<_>>(),
+            vec![
+                ConsoleStyle::Prompt,
+                ConsoleStyle::Command,
+                ConsoleStyle::Argument
+            ]
+        );
+        assert_eq!(live.spans[1].text, "help");
+        assert_eq!(live.spans[2].text, " lighting");
+    }
+
+    /// Completion candidates are offered for the command word only, and only while the
+    /// cursor sits on that word.
+    #[test]
+    fn completion_candidates_cover_the_command_word_only() {
+        let mut c = Console::new();
+        c.insert("textu");
+        assert_eq!(c.completion_candidates(), vec!["textures".to_string()]);
+
+        c.insert(" ");
+        assert!(c.completion_candidates().is_empty());
+
+        let mut c = Console::new();
+        c.insert("c");
+        let candidates = c.completion_candidates();
+        assert!(candidates.contains(&"clear".to_string()));
+        assert!(candidates.contains(&"close".to_string()));
+        assert!(candidates.len() > 2);
+    }
+
+    /// The reverse-search prompt replaces the plain prompt on the live row.
+    #[test]
+    fn render_rows_uses_the_search_prompt_when_searching() {
+        let mut c = Console::new();
+        c.start_search();
+        let rows = c.render_rows();
+        let live = rows.last().expect("the live row");
+        assert!(live.spans[0].text.starts_with("(reverse-search:"));
+        assert_eq!(live.spans[0].style, ConsoleStyle::Prompt);
     }
 }
