@@ -64,7 +64,7 @@ const LAYER_BG_SCENERY: i32 = Layer::BgTiles.value() + 20;
 ///
 /// Vanilla draws the **larger** depth first, so `BackgroundTiles` (10000) and its
 /// `bgtiles` overlay are behind the background decals (9000). See [`Layer::BgDecal`].
-const LAYER_BG_DECAL: i32 = Layer::BgDecal.value();
+pub(crate) const LAYER_BG_DECAL: i32 = Layer::BgDecal.value();
 
 /// Vanilla `Decal.AnimationSpeed` default: 12 animation frames per second
 /// (`references/Celeste.exe.cs.d/Celeste/Decal.cs:130`):
@@ -89,7 +89,7 @@ const LAYER_FG_SCENERY: i32 = Layer::Tiles.value() + 50;
 /// In vanilla the smaller depth draws in front, so the foreground decals sit in front of
 /// the player (`0`) and of `wire above` (-8500), but behind `introCrusher` (-10501).
 /// See [`Layer::FgDecal`].
-const LAYER_FG_DECAL: i32 = Layer::FgDecal.value();
+pub(crate) const LAYER_FG_DECAL: i32 = Layer::FgDecal.value();
 
 /// The 16-segment polyline of one `Wire`: returns `(start, length, rotation radians)`
 /// per segment.
@@ -495,7 +495,6 @@ fn push_backdrops(
             continue; // texture not uploaded (unconverted .data); `load_atlas` already warned
         };
         let uv = GpuRenderer::uv_for_sprite(sprite, Vec2::from_f32s(tw as f32, th as f32));
-        let (w, h) = (f32::from(sprite.w), f32::from(sprite.h));
 
         // `Position` for this slot: parsed `x`/`y` plus the `Speed` drift accumulated
         // since the map loaded (`Parallax.Update`, `references/Celeste.exe.cs.d/Celeste/Parallax.cs:28-30`).
@@ -511,21 +510,25 @@ fn push_backdrops(
             continue;
         }
         let (flip_x, flip_y, additive) = parallax_flags(bd);
-        // Vanilla passes `Vector2.Zero` as the origin and the spritebatch turns that into
-        // `origin - DrawOffset`; for a trimmed sub-image the packer stored
-        // `DrawOffset = (origin_x, origin_y)`, so the piece is drawn with the crop offset
-        // *added* to the tile origin, i.e. the untrimmed frame sits at the tile origin
-        // (`MTexture`, `references/Celeste.exe.cs.d/Monocle/MTexture.cs:181-184`). Releste used to skip the offset entirely, which
-        // drew every trimmed `bgs/00/bg*` sheet `origin_y` pixels (23/3/45/29) too high
-        // and left the bottom of the viewport unpainted. Flipping mirrors the art inside
-        // the same box (`SpriteDraw` swaps the UVs), so the offset does not change.
+        // Vanilla tiles the **logical frame**, not the packed crop:
+        // `Parallax.Render` folds positions by `Texture.Width`/`Texture.Height`
+        // (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:99-113`), and the packer-backed
+        // `MTexture` reports `Width`/`Height` = `frame_w`/`frame_h`
+        // (`references/Celeste.exe.cs.d/Monocle/MTexture.cs:64-73`) even when `--trim`
+        // shrank `ClipRect`. Tiling by the packed rect double-drew overlapping pieces
+        // every `frame_h - rect_h` pixels (the noisy bgs/00 bands).
+        let (w, h) = sprite.frame_size();
+        // The quad covers only the packed crop; XNA lands source pixel `s` at
+        // `position + (s - origin)` with `origin = -DrawOffset = (origin_x, origin_y)`
+        // (`MTexture.Draw`, `references/Celeste.exe.cs.d/Monocle/MTexture.cs:181-184`), so the
+        // crop top-left sits `origin` pixels **above** the tile point.
         let (origin_x, origin_y) = sprite.origin();
         for (x, y) in parallax_tiles(bd, position, camera_pos.to_f32s(), (w, h), screen) {
             out.push(
                 SpriteDraw::new(
                     atlas_id,
-                    Vec2::from_f32s(x + origin_x, y + origin_y),
-                    Vec2::from_f32s(w, h),
+                    Vec2::from_f32s(x - origin_x, y - origin_y),
+                    Vec2::from_f32s(f32::from(sprite.w), f32::from(sprite.h)),
                     uv,
                 )
                 .with_layer(layer)
@@ -609,7 +612,7 @@ pub struct Session {
     /// bgBrickRuined).
     pub bg_tilesets: releste_map::TilesetsDoc,
     /// Animated tile definitions used by foreground-tile overlays.
-    animated_tile_defs: releste_map::AnimatedTilesDoc,
+    pub(crate) animated_tile_defs: releste_map::AnimatedTilesDoc,
     /// Per-room animated overlay state, rebuilt with the static tile batches.
     pub(crate) animated_tiles: crate::tiles::AnimatedTiles,
     /// Player spawn anchor (world coordinates) -- vanilla semantics: the hitbox
@@ -2748,7 +2751,7 @@ fn push_scenery(
 /// negative scale mirrors about that centre (`Decal.cs`, `DecalImage.Render`). The trim
 /// offset is undone exactly like the player body does it: see
 /// [`sprites::origin_in_trim`].
-fn push_decals(
+pub(crate) fn push_decals(
     out: &mut Vec<SpriteDraw>,
     room: &Room,
     decals: &[releste_map::Decal],
