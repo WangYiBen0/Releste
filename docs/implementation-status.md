@@ -103,7 +103,7 @@ once per kind.
 
 | System | Status | Notes |
 |---|---|---|
-| kira mixer + decoded samples | done | `crates/audio` |
+| kira mixer + decoded samples | **no** | `kira` (0.11) is in `[workspace.dependencies]` but no crate uses it; `crates/audio` ships the backend-agnostic `Mixer` / `AudioBackend` core plus `NullBackend` (silent). Target: kira + decoded samples (AGENTS.md 2, `docs/audio-de-fmod.md` 3). |
 | FMOD plugin path | **no** | AGENTS.md 4.7 requires an optional runtime plugin at `plugins-src/audio-fmod/`. Today FMOD is still a compile-time `fmod` feature of `crates/audio`, force-enabled by `crates/game` on non-wasm; the relocation is step 5 of `docs/audio-de-fmod.md` 6. |
 | Positional / snapshot / ducking | **no** | Vanilla leans on FMOD snapshots. |
 

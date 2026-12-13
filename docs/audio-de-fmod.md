@@ -100,7 +100,9 @@ effects, which we re-approximate by ear.
 - The mixer layer already in crates/audio (priority preemption, voice
   accounting, bus/VCA parity tests) is backend-agnostic and stays.
 
-Capability mapping (kira API, verified against the 0.10 crate sources; re-check on the 0.11 bump):
+Capability mapping (kira API, taken from the 0.10 crate sources; the workspace
+pins 0.11, so the names below are indicative and must be re-checked when the
+backend is written):
 
 | Vanilla concept | kira mechanism |
 |---|---|
