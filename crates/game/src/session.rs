@@ -495,6 +495,7 @@ fn push_backdrops(
             continue; // texture not uploaded (unconverted .data); `load_atlas` already warned
         };
         let uv = GpuRenderer::uv_for_sprite(sprite, Vec2::from_f32s(tw as f32, th as f32));
+        let (w, h) = (f32::from(sprite.w), f32::from(sprite.h));
 
         // `Position` for this slot: parsed `x`/`y` plus the `Speed` drift accumulated
         // since the map loaded (`Parallax.Update`, `references/Celeste.exe.cs.d/Celeste/Parallax.cs:28-30`).
@@ -510,25 +511,21 @@ fn push_backdrops(
             continue;
         }
         let (flip_x, flip_y, additive) = parallax_flags(bd);
-        // Vanilla tiles the **logical frame**, not the packed crop:
-        // `Parallax.Render` folds positions by `Texture.Width`/`Texture.Height`
-        // (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:99-113`), and the packer-backed
-        // `MTexture` reports `Width`/`Height` = `frame_w`/`frame_h`
-        // (`references/Celeste.exe.cs.d/Monocle/MTexture.cs:64-73`) even when `--trim`
-        // shrank `ClipRect`. Tiling by the packed rect double-drew overlapping pieces
-        // every `frame_h - rect_h` pixels (the noisy bgs/00 bands).
-        let (w, h) = sprite.frame_size();
-        // The quad covers only the packed crop; XNA lands source pixel `s` at
-        // `position + (s - origin)` with `origin = -DrawOffset = (origin_x, origin_y)`
-        // (`MTexture.Draw`, `references/Celeste.exe.cs.d/Monocle/MTexture.cs:181-184`), so the
-        // crop top-left sits `origin` pixels **above** the tile point.
+        // Vanilla passes `Vector2.Zero` as the origin and the spritebatch turns that into
+        // `origin - DrawOffset`; for a trimmed sub-image the packer stored
+        // `DrawOffset = (origin_x, origin_y)`, so the piece is drawn with the crop offset
+        // *added* to the tile origin, i.e. the untrimmed frame sits at the tile origin
+        // (`MTexture`, `references/Celeste.exe.cs.d/Monocle/MTexture.cs:181-184`). Releste used to skip the offset entirely, which
+        // drew every trimmed `bgs/00/bg*` sheet `origin_y` pixels (23/3/45/29) too high
+        // and left the bottom of the viewport unpainted. Flipping mirrors the art inside
+        // the same box (`SpriteDraw` swaps the UVs), so the offset does not change.
         let (origin_x, origin_y) = sprite.origin();
         for (x, y) in parallax_tiles(bd, position, camera_pos.to_f32s(), (w, h), screen) {
             out.push(
                 SpriteDraw::new(
                     atlas_id,
-                    Vec2::from_f32s(x - origin_x, y - origin_y),
-                    Vec2::from_f32s(f32::from(sprite.w), f32::from(sprite.h)),
+                    Vec2::from_f32s(x + origin_x, y + origin_y),
+                    Vec2::from_f32s(w, h),
                     uv,
                 )
                 .with_layer(layer)
