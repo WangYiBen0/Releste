@@ -464,12 +464,13 @@ fn check(snap: &Snapshot<'_>, base: (f32, f32), expect: &Expect, outcome: &mut S
 // Offscreen room render
 // ---------------------------------------------------------------------------
 
-/// Render one room's tile layers to a PNG, without a GPU or a window.
+/// Render one room to a PNG, without a GPU or a window.
 ///
-/// Uses the same draw list the GPU consumes ([`crate::session::tile_draws`]) and the
-/// filmstrip's CPU compositor, so what it writes is what the renderer would draw. That
-/// makes the map-wide autotile stitching inspectable on a headless machine: a wall that
-/// should continue across a room seam shows the break here.
+/// Uses the same draw lists the GPU consumes ([`crate::session::tile_draws`], the
+/// backdrop layers and the animated-tile overlays) and the filmstrip's CPU compositor,
+/// so what it writes is what the renderer would draw. That makes the map-wide autotile
+/// stitching inspectable on a headless machine: a wall that should continue across a
+/// room seam shows the break here.
 ///
 /// `zoom` is an integer nearest-neighbour upscale (1 = raw pixels); `size` overrides the
 /// canvas, which defaults to the room bounds plus a two-tile margin.
@@ -489,7 +490,43 @@ pub fn render_room_png(
     let room = &session.doc.rooms[index];
     let textures = crate::filmstrip::CpuTextures::load(&session.atlas)?;
     let tex_size = |id: u32| textures.size(id);
-    let draws = crate::session::tile_draws(session, &tex_size, index);
+    let mut draws = crate::session::tile_draws(session, &tex_size, index);
+    // Static decals behind and in front of the tiles (the banner grass decals stay
+    // per-frame and are skipped here); compose sorts by layer, so both go in now.
+    crate::session::push_decals(
+        &mut draws,
+        room,
+        &room.bg_decals,
+        crate::session::LAYER_BG_DECAL,
+        session,
+        &tex_size,
+    );
+    crate::session::push_decals(
+        &mut draws,
+        room,
+        &room.fg_decals,
+        crate::session::LAYER_FG_DECAL,
+        session,
+        &tex_size,
+    );
+    // A still picture pins the camera at the room centre: backdrops scroll against it
+    // (`crate::session::backdrop_draws_headless`) and the animated overlays are
+    // time-dependent, so frame 0 is drawn. The visibility state is latched by the
+    // per-tick update, which the still path never runs - seed it for this room.
+    session.update_backdrop_visibility(&room.name, false);
+    let camera = releste_math::Vec2::from_f32s(
+        room.bounds.x + room.bounds.w * 0.5,
+        room.bounds.y + room.bounds.h * 0.5,
+    );
+    draws.extend(session.backdrop_draws_headless(camera, camera.x.to_f32(), None, &tex_size));
+    let mut overlays = crate::tiles::AnimatedTiles::build(
+        &session.animated_tile_defs,
+        room,
+        &session.tilesets,
+        &session.atlas,
+        &tex_size,
+    );
+    draws.extend_from_slice(overlays.draws());
 
     let tile = crate::sprites::TILE_PX;
     let margin = tile * 2;
