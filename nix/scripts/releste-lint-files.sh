@@ -138,8 +138,8 @@ for f in "$@"; do
       ;;
 
     ascii)
-      # Localisation data is the only exception (AGENTS.md 5.4); there is none
-      # in the source tree today, so every path is checked.
+      # Localisation data is the only exception (AGENTS.md 5.4): the editor
+      # catalogs under locales/ and CONTRIBUTING-i18n.md carry the examples.
       case "$f" in
         *l10n* | *i18n* | *locale* | *.po | *.ftl) ;;
         *)

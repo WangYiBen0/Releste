@@ -62,7 +62,8 @@
 
           # -- Repository hygiene ------------------------------
           # Every tracked file is ASCII-only (AGENTS.md 5.4); only
-          # localisation data may carry non-ASCII bytes.
+          # localisation catalogs under locales/ may carry non-ASCII bytes
+          # (the script exempts *l10n* / *i18n* / *locale* / *.po / *.ftl).
           ascii = lint "ascii" "";
           trailing-whitespace = lint "whitespace" "";
           end-of-file = lint "eof" "";
@@ -70,6 +71,30 @@
           merge-conflict = lint "conflict" "";
           private-key = lint "private-key" "";
           case-conflict = lint "case-conflict" "";
+
+          # -- Commit message ----------------------------------
+          # AGENTS.md 5.3: Conventional Commits, <= 72 char subject, no
+          # trailing period. Runs on commit-msg, so `nix flake check` (which
+          # has no message file) skips it.
+          commit-msg = {
+            enable = true;
+            name = "releste-commit-msg";
+            # git passes the message file path as the argument.
+            entry = "${
+              pkgs.writeShellApplication {
+                name = "releste-check-commit-msg";
+                runtimeInputs = with pkgs; [
+                  coreutils
+                  gnugrep
+                  gnused
+                ];
+                text = builtins.readFile ./scripts/releste-check-commit-msg.sh;
+              }
+            }/bin/releste-check-commit-msg";
+            language = "system";
+            stages = [ "commit-msg" ];
+            pass_filenames = true;
+          };
 
           # -- Rust --------------------------------------------
           # Point the hook's cargo/rustfmt at the flake's pinned toolchain,
