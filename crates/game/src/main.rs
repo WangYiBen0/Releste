@@ -169,6 +169,21 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     dump_map: Option<PathBuf>,
 
+    /// Render one room's tile layers to a PNG without a GPU and exit.
+    ///
+    /// Offscreen: it uses the same draw list the GPU would get, so it shows the
+    /// map-wide autotile stitching - useful to check a room seam headlessly.
+    #[arg(long, value_name = "PATH")]
+    render_room: Option<PathBuf>,
+
+    /// Room to render for `--render-room` (default: the spawn room).
+    #[arg(long, value_name = "NAME")]
+    room: Option<String>,
+
+    /// Integer upscale for `--render-room` (default 4).
+    #[arg(long, value_name = "N")]
+    render_zoom: Option<u32>,
+
     /// Raise verbosity: `-v` = debug, `-vv` = trace. Ignored when `--log`/`RUST_LOG` is set.
     #[arg(short, long, action = ArgAction::Count, global = true)]
     verbose: u8,
@@ -290,6 +305,14 @@ fn run(args: &Args) -> anyhow::Result<()> {
     {
         anyhow::bail!("--dump-map only loads and dumps the map; drop the simulation flags.");
     }
+    if args.render_room.is_some()
+        && (args.script.is_some()
+            || args.headless
+            || args.screenshot.is_some()
+            || args.dump_map.is_some())
+    {
+        anyhow::bail!("--render-room only loads and renders the map; drop the other flags.");
+    }
 
     let paths = Paths::resolve(args.root.as_deref());
     info_paths(&paths);
@@ -344,6 +367,16 @@ fn run(args: &Args) -> anyhow::Result<()> {
     if let Some(out) = &args.dump_map {
         devtools::dump_session_json(&session, out)?;
         println!("ok: map dump written to {}", out.display());
+        return Ok(());
+    }
+
+    if let Some(out) = &args.render_room {
+        let room = args
+            .room
+            .clone()
+            .unwrap_or_else(|| session.spawn_room.clone());
+        devtools::render_room_png(&session, &room, out, args.render_zoom.unwrap_or(4), None)?;
+        println!("ok: room `{room}` rendered to {}", out.display());
         return Ok(());
     }
 

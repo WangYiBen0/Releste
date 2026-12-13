@@ -461,6 +461,54 @@ fn check(snap: &Snapshot<'_>, base: (f32, f32), expect: &Expect, outcome: &mut S
 }
 
 // ---------------------------------------------------------------------------
+// Offscreen room render
+// ---------------------------------------------------------------------------
+
+/// Render one room's tile layers to a PNG, without a GPU or a window.
+///
+/// Uses the same draw list the GPU consumes ([`crate::session::tile_draws`]) and the
+/// filmstrip's CPU compositor, so what it writes is what the renderer would draw. That
+/// makes the map-wide autotile stitching inspectable on a headless machine: a wall that
+/// should continue across a room seam shows the break here.
+///
+/// `zoom` is an integer nearest-neighbour upscale (1 = raw pixels); `size` overrides the
+/// canvas, which defaults to the room bounds plus a two-tile margin.
+pub fn render_room_png(
+    session: &Session,
+    room: &str,
+    path: &Path,
+    zoom: u32,
+    size: Option<(u32, u32)>,
+) -> Result<()> {
+    let index = session
+        .doc
+        .rooms
+        .iter()
+        .position(|r| r.name == room)
+        .with_context(|| format!("no room named `{room}` in the map"))?;
+    let room = &session.doc.rooms[index];
+    let textures = crate::filmstrip::CpuTextures::load(&session.atlas)?;
+    let tex_size = |id: u32| textures.size(id);
+    let draws = crate::session::tile_draws(session, &tex_size, index);
+
+    let tile = crate::sprites::TILE_PX;
+    let margin = tile * 2;
+    let origin = (room.bounds.x as i32 - margin, room.bounds.y as i32 - margin);
+    let (w, h) = match size {
+        Some((w, h)) => (w, h),
+        None => (
+            (room.bounds.w as i32 + margin * 2).max(1) as u32,
+            (room.bounds.h as i32 + margin * 2).max(1) as u32,
+        ),
+    };
+    let image =
+        crate::filmstrip::compose(&textures, &draws, (origin.0 as f32, origin.1 as f32), w, h);
+    crate::filmstrip::zoom(&image, zoom)
+        .save(path)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(())
+}
+// ---------------------------------------------------------------------------
 // Map snapshot
 // ---------------------------------------------------------------------------
 

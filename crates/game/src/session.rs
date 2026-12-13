@@ -1285,92 +1285,9 @@ impl Session {
             self,
             &tex_size,
         );
-        // Vanilla `Autotiler.LevelBounds` holds one rectangle per level, in tile units
-        // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:128), and the autotiler runs on
-        // `mapData.TileBounds`, the union of every room. Both are derived here once.
-        let tile_px = sprites::TILE_PX as f32;
-        let room_tiles = |r: &Room| {
-            (
-                (r.bounds.x / tile_px).round() as i32,
-                (r.bounds.y / tile_px).round() as i32,
-                (r.bounds.w / tile_px).round() as i32,
-                (r.bounds.h / tile_px).round() as i32,
-            )
-        };
-        let level_bounds: Vec<(i32, i32, i32, i32)> =
-            self.doc.rooms.iter().map(room_tiles).collect();
-        let (min_x, min_y) = level_bounds
-            .iter()
-            .fold((0i32, 0i32), |acc, b| (acc.0.min(b.0), acc.1.min(b.1)));
-        let (max_x, max_y) = level_bounds.iter().fold((0i32, 0i32), |acc, b| {
-            (acc.0.max(b.0 + b.2), acc.1.max(b.1 + b.3))
-        });
-        let level_size = ((max_x - min_x).max(1) as u32, (max_y - min_y).max(1) as u32);
-        let level_bounds: Vec<(i32, i32, i32, i32)> = level_bounds
-            .iter()
-            .map(|b| (b.0 - min_x, b.1 - min_y, b.2, b.3))
-            .collect();
-        // Vanilla autotiles the whole level once, so the grid handed to the autotiler must
-        // contain **every** room's cells -- not just the one being drawn. Pasting only the
-        // current room leaves its neighbours empty, the seam autotiles as an exposed edge,
-        // and the wall visibly breaks at the room border.
-        let origin_of = |r: &Room| (room_tiles(r).0 - min_x, room_tiles(r).1 - min_y);
-        let solid_grid = merge_room_grid(
-            &self.doc.rooms,
-            |r| &r.tiles,
-            origin_of,
-            level_size,
-            &room.tiles.atlas,
-        );
-        let bg_grid = merge_room_grid(
-            &self.doc.rooms,
-            |r| &r.bg,
-            origin_of,
-            level_size,
-            &room.bg.atlas,
-        );
-        // Vanilla keeps one tile grid for the whole level and clips it to the camera
-        // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:96-128,268-271,
-        // references/Celeste.exe.cs.d/Monocle/TileGrid.cs:140-171). Drawing only the current
-        // room cut the floor off at the room border; every room is drawn, each reading
-        // its own window out of the shared level-wide autotile grid.
-        for other in &self.doc.rooms {
-            let other_origin = (room_tiles(other).0 - min_x, room_tiles(other).1 - min_y);
-            push_tiles(
-                &mut out,
-                other,
-                &other.tiles,
-                &self.tilesets,
-                TileDrawCtx {
-                    layer: Layer::Tiles,
-                    tint: WHITE,
-                    session: self,
-                    tex_size: &tex_size,
-                    behaviour: releste_map::autotiler::Behaviour::SOLID_ROOM,
-                    level_bounds: &level_bounds,
-                    level_origin: other_origin,
-                    merged: &solid_grid,
-                    covered_by: Some(&other.fg_scenery),
-                },
-            );
-            push_tiles(
-                &mut out,
-                other,
-                &other.bg,
-                &self.bg_tilesets,
-                TileDrawCtx {
-                    layer: Layer::BgTiles,
-                    tint: WHITE,
-                    session: self,
-                    tex_size: &tex_size,
-                    behaviour: releste_map::autotiler::Behaviour::BACKGROUND_ROOM,
-                    level_bounds: &level_bounds,
-                    level_origin: other_origin,
-                    merged: &bg_grid,
-                    covered_by: Some(&other.bg_scenery),
-                },
-            );
-        }
+        // The tile layers come from the map-wide autotiler (see `tile_draws`); the
+        // GPU-backed texture-size closure is handed straight through.
+        out.extend(tile_draws(self, &tex_size, room_index));
         self.push_entities(&mut out, room, gpu);
         push_scenery(
             &mut out,
@@ -2535,6 +2452,107 @@ fn merge_room_grid(
         }
     }
     merged
+}
+
+/// Tile-layer draws for one room, split out of [`Session::build_static`].
+///
+/// The only part of a room that needs the map-wide autotiler, so it can be composed to a
+/// PNG without a GPU or a window: [`crate::filmstrip::CpuTextures`] supplies the texture
+/// sizes the GPU would otherwise hand back through [`GpuRenderer::texture_size`].
+pub(crate) fn tile_draws(
+    session: &Session,
+    tex_size: &dyn Fn(u32) -> Option<(u32, u32)>,
+    room_index: usize,
+) -> Vec<SpriteDraw> {
+    let room = &session.doc.rooms[room_index];
+    let mut out = Vec::new();
+    // Vanilla `Autotiler.LevelBounds` holds one rectangle per level, in tile units
+    // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:128), and the autotiler runs on
+    // `mapData.TileBounds`, the union of every room. Both are derived here once.
+    let tile_px = sprites::TILE_PX as f32;
+    let room_tiles = |r: &Room| {
+        (
+            (r.bounds.x / tile_px).round() as i32,
+            (r.bounds.y / tile_px).round() as i32,
+            (r.bounds.w / tile_px).round() as i32,
+            (r.bounds.h / tile_px).round() as i32,
+        )
+    };
+    let level_bounds: Vec<(i32, i32, i32, i32)> =
+        session.doc.rooms.iter().map(room_tiles).collect();
+    let (min_x, min_y) = level_bounds
+        .iter()
+        .fold((0i32, 0i32), |acc, b| (acc.0.min(b.0), acc.1.min(b.1)));
+    let (max_x, max_y) = level_bounds.iter().fold((0i32, 0i32), |acc, b| {
+        (acc.0.max(b.0 + b.2), acc.1.max(b.1 + b.3))
+    });
+    let level_size = ((max_x - min_x).max(1) as u32, (max_y - min_y).max(1) as u32);
+    let level_bounds: Vec<(i32, i32, i32, i32)> = level_bounds
+        .iter()
+        .map(|b| (b.0 - min_x, b.1 - min_y, b.2, b.3))
+        .collect();
+    // Vanilla autotiles the whole level once, so the grid handed to the autotiler must
+    // contain **every** room's cells -- not just the one being drawn. Pasting only the
+    // current room leaves its neighbours empty, the seam autotiles as an exposed edge,
+    // and the wall visibly breaks at the room border.
+    let origin_of = |r: &Room| (room_tiles(r).0 - min_x, room_tiles(r).1 - min_y);
+    let solid_grid = merge_room_grid(
+        &session.doc.rooms,
+        |r| &r.tiles,
+        origin_of,
+        level_size,
+        &room.tiles.atlas,
+    );
+    let bg_grid = merge_room_grid(
+        &session.doc.rooms,
+        |r| &r.bg,
+        origin_of,
+        level_size,
+        &room.bg.atlas,
+    );
+    // Vanilla keeps one tile grid for the whole level and clips it to the camera
+    // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:96-128,268-271,
+    // references/Celeste.exe.cs.d/Monocle/TileGrid.cs:140-171). Drawing only the current
+    // room cut the floor off at the room border; every room is drawn, each reading
+    // its own window out of the shared level-wide autotile grid.
+    for other in &session.doc.rooms {
+        let other_origin = (room_tiles(other).0 - min_x, room_tiles(other).1 - min_y);
+        push_tiles(
+            &mut out,
+            other,
+            &other.tiles,
+            &session.tilesets,
+            TileDrawCtx {
+                layer: Layer::Tiles,
+                tint: WHITE,
+                session,
+                tex_size,
+                behaviour: releste_map::autotiler::Behaviour::SOLID_ROOM,
+                level_bounds: &level_bounds,
+                level_origin: other_origin,
+                merged: &solid_grid,
+                covered_by: Some(&other.fg_scenery),
+            },
+        );
+        push_tiles(
+            &mut out,
+            other,
+            &other.bg,
+            &session.bg_tilesets,
+            TileDrawCtx {
+                layer: Layer::BgTiles,
+                tint: WHITE,
+                session,
+                tex_size,
+                behaviour: releste_map::autotiler::Behaviour::BACKGROUND_ROOM,
+                level_bounds: &level_bounds,
+                level_origin: other_origin,
+                merged: &bg_grid,
+                covered_by: Some(&other.bg_scenery),
+            },
+        );
+    }
+    out
 }
 
 /// Draw layer for one map entity, derived from its vanilla `Depth`.
