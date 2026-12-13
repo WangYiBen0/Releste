@@ -35,7 +35,7 @@ cargo run -p releste-editor -- --check maps/Gameplay/1-ForsakenCity.map
 
 After the editor saves, `releste-reload`'s `FileWatcher` fires once the debounce
 window (100ms by default) elapses, and **the player's position, velocity, state
-and carried objects are all preserved** (AGENTS.md 10).
+and carried objects are all preserved** (AGENTS.md 9).
 
 ## Per-room scripts
 

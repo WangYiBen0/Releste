@@ -1,6 +1,6 @@
 //! Relay logic (pure state machine, no network dependency).
 //!
-//! # Server responsibilities (AGENTS.md 4.4 / 11)
+//! # Server responsibilities (AGENTS.md 4.4 / 7.6)
 //! The server **does not understand** map content. It only does three things:
 //! 1. Assign [`PlayerId`] and maintain the connection list.
 //! 2. Forward player avatars (high frequency, unreliable).

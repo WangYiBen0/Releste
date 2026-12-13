@@ -3,7 +3,7 @@
 //! `Open...` and `SaveAs...` used to print "pass a path on the command line",
 //! which makes the menu entries pointless: a new map could never be saved at
 //! all. This module provides a directory browser built from `std::fs` and egui,
-//! so no new crate is needed (AGENTS.md 15.1 forbids a file-dialog dependency).
+//! so no new crate is needed (AGENTS.md 4.8 forbids a file-dialog dependency).
 //!
 //! The dialog is a pure state machine over a directory listing, so the
 //! navigation logic is unit-testable without a window.

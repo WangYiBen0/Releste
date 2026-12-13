@@ -1,4 +1,4 @@
-//! Hot reload end-to-end tests (AGENTS.md 10).
+//! Hot reload end-to-end tests (AGENTS.md 9).
 //!
 //! Acceptance criterion:
 //! > move a wall corner, save, see the change, the player is not ejected, no
@@ -151,7 +151,7 @@ fn applying_wall_edit_keeps_player_untouched() {
     assert_eq!(
         player_props(&world),
         before,
-        "player session state must survive a hot reload (AGENTS.md 10)"
+        "player session state must survive a hot reload (AGENTS.md 9)"
     );
 
     // The wall really did move.

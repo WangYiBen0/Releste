@@ -11,7 +11,7 @@
 //!
 //! What is handed to the runtime is the **already parsed** animation table: id -> (delay, frame index list, whether
 //! it self-loops). Frame names (prefix + zero padding) are resolved by the runtime, so a missing frame in the atlas only
-//! warns instead of crashing (AGENTS.md 15.8/15.9).
+//! warns instead of crashing (AGENTS.md 5.1).
 
 use serde::Serialize;
 

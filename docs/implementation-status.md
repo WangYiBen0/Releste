@@ -5,7 +5,7 @@ listed here is not claiming parity: read the note before trusting the behaviour.
 
 Rule for adding an entry: if the engine draws something but does not simulate it, or
 simulates part of a vanilla feature, it belongs here. Silent partial support is the
-failure mode this file exists to prevent (AGENTS.md 15.9).
+failure mode this file exists to prevent (AGENTS.md 5.1).
 
 `docs/player-parity.md` covers the player specifically; this file covers everything
 else.
@@ -184,7 +184,7 @@ rather than by `plugin-host`, so it shares neither the ABI nor the registry.
 ## Pipeline, tests and tooling
 
 This is the state home for the gaps that are **not** subsystem behaviour: the
-asset pipeline, the test/bench scaffolding and the deferred tooling. AGENTS.md 13
+asset pipeline, the test/bench scaffolding and the deferred tooling. AGENTS.md 10.1
 is rules-only and points here.
 
 | System | Status | Notes |
@@ -192,8 +192,8 @@ is rules-only and points here.
 | Atlas conversion (`PackerNoAtlas`) | partial | Packed pages (`AtlasData.Packer`) are pixel-RLE decoded to PNG at build time (`tools/content-pipeline/src/data.rs`). Per-sprite pages are still copied as raw `.data`; needs a multi-page packer plus runtime per-sprite texture binding. |
 | Font conversion | **no** | `Fonts/*.fnt` is not converted to `resources/<ns>/fonts/*.font`; the editor loads system fonts (`crates/editor/src/fonts.rs`). |
 | FMOD bank conversion | **no** | `copy_banks` copies the seven `.bank` files verbatim into `resources/<ns>/audio/` (~650 MB). The target is FSB5 -> `samples/*.ogg` + `events.toml` (ROADMAP 7.2, `docs/audio-de-fmod.md`). |
-| Property tests (`kernel`, `reload`) | **no** | `proptest` is a workspace dependency, but no property test exists. AGENTS.md 9 still requires them. |
-| Benchmarks | **no** | No `cargo bench` target; the AGENTS.md 8 budgets are targets, not measurements. |
+| Property tests (`kernel`, `reload`) | **no** | `proptest` is a workspace dependency, but no property test exists. AGENTS.md 8.2 still requires them. |
+| Benchmarks | **no** | No `cargo bench` target; the AGENTS.md 8.1 budgets are targets, not measurements. |
 | Lua chunk hot reload | **no** | A reload rebuilds the whole room/map context; the Lua chunk is not reloaded separately. |
 | Carry protocol disconnect | **no** | `crates/net-client/src/carry.rs` does not handle a peer leaving mid-carry. |
 | Server heartbeat / timeout | **no** | Liveness is not tracked; the server only polls with `recv_timeout`. |
@@ -219,7 +219,7 @@ verified          : 27 maps, 824 rooms, 56440 entities reload OK
 ```
 
 The bank line records the **current** verbatim copy; the Phase 7 decode required
-by AGENTS.md 12 will change it.
+by AGENTS.md 7.7 will change it.
 
 ---
 

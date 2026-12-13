@@ -2,7 +2,7 @@
 
 Status: normative reference for ROADMAP Phase 7 (de-FMOD migration).
 Supersedes: the Audio row of AGENTS.md 2, the FMOD half of AGENTS.md 4.7,
-the audio line of AGENTS.md 12, the "FMOD audio" baseline row of ROADMAP.
+the audio line of AGENTS.md 7.7, the "FMOD audio" baseline row of ROADMAP.
 
 ---
 
@@ -12,7 +12,7 @@ FMOD is not just a licensing wart; it structurally breaks three of the four
 project goals (AGENTS.md 1):
 
 1. "Reuse original assets, convert once offline" is violated in spirit
-   while the banks are copied verbatim. AGENTS.md 12 requires decoding them at
+   while the banks are copied verbatim. AGENTS.md 7.7 requires decoding them at
    build time; until `copy_banks` is replaced, the 7 .bank files still land in
    the asset tree as-is (650 MB, tracked in `docs/implementation-status.md`).
    The "engine-native format at runtime" is, for audio, a proprietary container
@@ -123,7 +123,7 @@ Capability mapping (kira API, verified against the 0.10 crate sources; re-check 
 1. Move the FMOD feature out of the game crate default build: crates/game
    force-enables features = ["fmod"] on non-wasm today. Make it a runtime
    choice: kira backend first; FMOD only via the optional plugin.
-2. AGENTS.md 2 / 4.7 / 12 and the ROADMAP rows updated to the kira default
+2. AGENTS.md 2 / 4.7 / 7.7 and the ROADMAP rows updated to the kira default
    (done together with this document).
 3. The obsolete build.rs FMOD probe is removed; the core workspace no longer
    probes for proprietary libraries. Nix stub checks move with the future plugin.
@@ -145,7 +145,7 @@ Capability mapping (kira API, verified against the 0.10 crate sources; re-check 
    unchanged. Bus/VCA mapping follows the parity tests already in
    crates/audio (VCA vs pause-bus separation, no master multiply).
 4. Vanilla-parity audio checks - manual checklist (listening is the test;
-   AGENTS.md 9 exception style): pause duck, underwater muffle, dialogue
+   AGENTS.md 8.2 exception style): pause duck, underwater muffle, dialogue
    duck, alt-music mains-mute, cassette block sync, chase-music layers,
    assist speed 50%-160%, checkpoint/death/dash loudness balance,
    mirror-mode pan flip.

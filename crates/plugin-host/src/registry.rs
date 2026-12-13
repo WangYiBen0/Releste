@@ -126,7 +126,7 @@ impl Registry {
     /// Resolve an entity kind id to its definition.
     ///
     /// A `.map` may reference a kind no plugin currently provides -- the caller
-    /// must warn and skip, never panic (AGENTS.md 15.8/15.9).
+    /// must warn and skip, never panic (AGENTS.md 5.1).
     pub fn entity_kind(&self, kind_id: u32) -> Option<&EntityKind> {
         self.kinds.get(&kind_id)
     }

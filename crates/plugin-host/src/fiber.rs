@@ -87,7 +87,7 @@ impl Fiber {
     /// Move to `next`, or return the current state unchanged if the edge is
     /// not in the table.
     ///
-    /// Never panics (AGENTS.md 15.8).
+    /// Never panics (AGENTS.md 5.1).
     pub fn advance(&mut self, next: FiberState) -> Result<(), FiberState> {
         if self.state.can_transition(next) {
             self.state = next;

@@ -225,7 +225,7 @@ impl EditorUi {
     /// `self` immutably borrowed for as long as the label lives, which does not
     /// work inside the `egui` closures that also need `&mut self` (the status
     /// bar, the menu handlers). The allocation is a few dozen bytes per frame
-    /// and UI code is explicitly exempt from the hot-path budget (AGENTS.md 8/9).
+    /// and UI code is outside the simulation hot paths (AGENTS.md 8.1, 8.2).
     pub fn t(&self, key: &str) -> String {
         self.localizer.lookup(key).to_string()
     }
@@ -1243,7 +1243,7 @@ impl EditorUi {
         // Keep the padded world covering the viewport: no gaps at the edges,
         // and a smaller-than-viewport world stays centered. The arms are
         // mutually exclusive, so the clamp range is always valid (no panics,
-        // AGENTS.md 15.8).
+        // AGENTS.md 5.1).
         {
             let vp = rect.size();
             let world = EguiVec2::new(extents.width() * self.zoom, extents.height() * self.zoom);
@@ -2830,7 +2830,7 @@ fn world_to_screen(origin: Pos2, map_min: (f32, f32), zoom: f32, wx: f32, wy: f3
 
 /// Screen pixels -> world pixels.
 ///
-/// The zoom guard keeps the division defined at any zoom (AGENTS.md 15.8).
+/// The zoom guard keeps the division defined at any zoom (AGENTS.md 5.1).
 fn screen_to_world(origin: Pos2, map_min: (f32, f32), zoom: f32, p: Pos2) -> (f32, f32) {
     (
         map_min.0 + (p.x - origin.x) / zoom.max(f32::EPSILON),
@@ -2989,7 +2989,7 @@ fn render_widget(
 /// case costs nothing. A source smaller than the limit is never upscaled.
 ///
 /// This exists because `egui` panics when asked to upload a texture larger than
-/// the backend allows (AGENTS.md 15.8 forbids panics); the atlas can legitimately
+/// the backend allows (AGENTS.md 5.1 forbids panics); the atlas can legitimately
 /// be 4096x4096 while a software adapter only supports 2048.
 fn downscale_rgba(w: usize, h: usize, rgba: &[u8], max_side: usize) -> (usize, usize, Vec<u8>) {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 {

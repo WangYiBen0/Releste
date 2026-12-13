@@ -243,7 +243,7 @@ impl Timestamp {
     /// Renders the timestamp for one event.
     ///
     /// Uses std::time plus a hand-rolled civil-date conversion, so no calendar
-    /// crate is needed (AGENTS.md 15.1 forbids chrono/time).
+    /// crate is needed (AGENTS.md 4.8 forbids chrono/time).
     pub fn render(self) -> Option<String> {
         if self == Timestamp::Off {
             return None;
@@ -758,7 +758,7 @@ mod tests {
         assert!(FILE_FILTER.starts_with("warn"), "{FILE_FILTER}");
     }
 
-    /// A unique temporary directory (no `tempfile` crate: AGENTS.md 15.1).
+    /// A unique temporary directory (no `tempfile` crate: AGENTS.md 4.8).
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let unique = format!(
             "releste-log-{tag}-{}-{:?}",

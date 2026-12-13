@@ -111,7 +111,7 @@ impl SaveManager {
     /// Write the save file, creating the save directory if needed.
     ///
     /// The bytes are serialized with bincode; a failure is logged and returned, never
-    /// swallowed (AGENTS.md 15.9).
+    /// swallowed (AGENTS.md 5.1).
     pub fn save(&self) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent).with_context(|| {

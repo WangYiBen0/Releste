@@ -177,7 +177,7 @@ needs a display, not a headless run).
 
 ## Phase 3 - Plugin system (`./plugins`) [~]
 
-Per AGENTS.md 15 the engine must not hardcode vanilla gameplay. Taken to its conclusion: **the engine core ships no gameplay, no renderer specifics, no audio backend - it is a plugin host.**
+Per AGENTS.md 1 and 4.1 the engine must not hardcode vanilla gameplay. Taken to its conclusion: **the engine core ships no gameplay, no renderer specifics, no audio backend - it is a plugin host.**
 
 Design target: **drop a file in, it works; delete it, it's gone - all while running.** No recompilation, no restart, no Mixin-style bytecode patching.
 
@@ -217,7 +217,7 @@ freezes the `#[repr(C)]` vtable (`HostApi`, `PluginV1`, `ABI_VERSION`,
 `ENTRY_SYMBOL`), and [`plugins-src/clock`](plugins-src/clock) is a real
 standalone cdylib built against it. There is **no wasm runner at all** - no
 `wasmtime` in `[workspace.dependencies]`, no WIT surface, no instantiation path.
-Per AGENTS.md 15.1 that import is a discussion first, so the `.wasm` column is
+Per AGENTS.md 4.8 that import is a discussion first, so the `.wasm` column is
 explicitly blocked on an issue rather than on code.
 
 ### 3.3 Hot-plug lifecycle [~]
@@ -855,7 +855,7 @@ Normative spec for the on-disk format. Verified against `bincode-1.3.3` source a
 
 | # | Constraint | Source |
 |---|---|---|
-| 1 | **Roundtrip-exact** - parse -> serialize -> parse yields an equal document | AGENTS.md 9 (`map` row) |
+| 1 | **Roundtrip-exact** - parse -> serialize -> parse yields an equal document | AGENTS.md 8.2 (`map` row) |
 | 2 | **Data, never code** - no logic, no script bodies | 4.2 |
 | 3 | **Hot-reloadable** - readable within one 100ms debounce window | 10 |
 | 4 | **Versioned with explicit migration** | 7.3 |
@@ -1121,7 +1121,7 @@ Phase 1 --> Phase 2 --> Phase 3 --> Phase 4 --> Phase 5
 | Risk | Mitigation |
 |---|---|
 | ~~No binary exists - work so far is unobservable~~ | Phase 2 shipped: `releste` boots a real room headless and in a window; the keystone moves to Phase 4 (vanilla feel) |
-| Plugin ABI churn is where rewrites die | Freeze the `.wasm` WIT surface first; keep `.so` behind a tiny `#[repr(C)]` vtable (Phase 3.2). Gameplay must stay expressible in wasm so 99% of changes need no native build. **Currently the `.so` vtable is frozen but there is no `.wasm` at all (3.2) - the wasm side is blocked on the `wasmtime` dependency discussion (AGENTS.md 15.1)** |
+| Plugin ABI churn is where rewrites die | Freeze the `.wasm` WIT surface first; keep `.so` behind a tiny `#[repr(C)]` vtable (Phase 3.2). Gameplay must stay expressible in wasm so 99% of changes need no native build. **Currently the `.so` vtable is frozen but there is no `.wasm` at all (3.2) - the wasm side is blocked on the `wasmtime` dependency discussion (AGENTS.md 4.8)** |
 | Vanilla movement feel is the whole game | Phase 4.1 needs reference recordings and step-by-step assertions, not eyeballing. **Started:** coyote time / jump buffering / variable jump height landed with tests that fail when the feature is deleted - the constants are still first-pass, so the reference-matched pass is what remains |
 | ~~Crunch decoder scope creep~~ | Kept in `tools/content-pipeline` (4.6); the packed-page decoder shipped there. The remaining `PackerNoAtlas` gap is the same rule applied to new work |
 | `nix run` and `cargo r` drifting apart | Both must resolve to the same bin; assert it in a check |

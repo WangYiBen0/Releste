@@ -5,7 +5,7 @@
 //! exactly one symbol, `releste_plugin_v1`, which returns a static `PluginV1`;
 //! everything the host needs comes from that table.
 //!
-//! This crate has **no dependency on the main workspace** (AGENTS.md 15.1) and
+//! This crate has **no dependency on the main workspace** (AGENTS.md 4.8) and
 //! none on third-party crates - `HostApi` / `PluginV1` are hand-written
 //! `#[repr(C)]` mirrors. Host and plugin may be built by different compilers;
 //! Rust types never cross the boundary.
@@ -126,7 +126,7 @@ unsafe extern "C" fn unload(_api: *const HostApi) -> i32 {
 ///
 /// The message may not contain an interior NUL; if it does, the line is
 /// dropped (losing one log line beats panicking across an FFI boundary,
-/// AGENTS.md 15.8).
+/// AGENTS.md 5.1).
 unsafe fn say(level: u32, message: &str) {
     let api = API.load(Ordering::Acquire);
     if api.is_null() {

@@ -577,8 +577,6 @@ fn info_paths(paths: &Paths) {
 
 /// panic -> a `[FATAL]` line + the original hook output.
 ///
-/// The hook relies only on closure-parameter type inference and never names `PanicHookInfo` -- that type was renamed in 1.81
-/// while `rust-version` is locked to 1.80 (AGENTS.md 15.2).
 /// The directory the log lives in: beside the executable, never a hard-coded path.
 ///
 /// Vanilla writes `log.txt` in the game directory (`references/Celeste.dll.cs.d/Celeste/Celeste.cs:312`),
@@ -593,7 +591,7 @@ fn executable_dir() -> std::path::PathBuf {
 
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
+    std::panic::set_hook(Box::new(move |info: &std::panic::PanicHookInfo<'_>| {
         let payload = info.payload();
         let message = if let Some(s) = payload.downcast_ref::<&str>() {
             (*s).to_string()

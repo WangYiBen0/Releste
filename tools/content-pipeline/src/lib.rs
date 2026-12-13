@@ -4,7 +4,7 @@
 //! **Original formats appear only at build time.** Runtime `crates/` must not contain
 //! parsing code for `.bin` / `.xnb` / `.meta` -- only this tool may.
 //!
-//! # Conversion map (AGENTS.md 12)
+//! # Conversion map (AGENTS.md 7.7)
 //! ```text
 //! assets-src/                        assets/
 //!   Graphics/Atlases/    ->            atlas/*.atlas

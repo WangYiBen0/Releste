@@ -538,7 +538,7 @@ mod tests {
         assert_eq!(report.added, 1);
     }
 
-    // ---------- Core invariant: player state is preserved (AGENTS.md 10) ----------
+    // ---------- Core invariant: player state is preserved (AGENTS.md 9) ----------
 
     #[test]
     fn player_state_is_preserved_across_reload() {

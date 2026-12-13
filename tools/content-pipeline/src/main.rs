@@ -1,6 +1,6 @@
 //! Releste asset pipeline: vanilla Celeste assets -> engine format.
 //!
-//! **One-shot conversion**, not done at runtime (AGENTS.md 4.6 / 12).
+//! **One-shot conversion**, not done at runtime (AGENTS.md 4.6 / 7.7).
 //!
 //! ```text
 //! cargo run -p releste-content-pipeline -- \

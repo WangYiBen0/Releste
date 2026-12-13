@@ -30,7 +30,7 @@
 //! Reference: `references/Celeste.exe.cs.d/Monocle/VirtualTexture.cs:77-155` (the `.data` branch).
 //!
 //! # Provenance
-//! Original formats are only allowed in `tools/content-pipeline` (AGENTS.md 4.6 / 12):
+//! Original formats are only allowed in `tools/content-pipeline` (AGENTS.md 4.6 / 7.7):
 //! decode to PNG offline, so the runtime never sees `.data`.
 
 use std::path::Path;

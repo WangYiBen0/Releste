@@ -49,4 +49,4 @@ pub struct Room {
 
 - `cargo test -p releste-map`
 - Roundtrip: parse -> serialize -> parse yields an equal document; every
-  historical version decodes through its migration chain (AGENTS.md 9).
+  historical version decodes through its migration chain (AGENTS.md 8.2).

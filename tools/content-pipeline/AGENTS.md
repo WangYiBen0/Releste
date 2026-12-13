@@ -35,7 +35,7 @@ assets-src/                              assets/
 ## Rules
 
 - Output is deterministic: the same input produces byte-identical files.
-- A missing or malformed input is a warning, not a crash (AGENTS.md 15.9).
+- A missing or malformed input is a warning, not a crash (AGENTS.md 5.1).
 - Every path written stays inside the output root.
 - No network access, no GPU, no game runtime.
 

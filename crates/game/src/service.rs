@@ -803,7 +803,7 @@ impl GameService {
     /// trigger fires once per room visit; leaving and re-entering the room arms it again.
     ///
     /// Kinds the engine cannot honour are reported once per kind instead of being skipped
-    /// silently (AGENTS.md 15.9).
+    /// silently (AGENTS.md 5.1).
     fn update_triggers(&mut self) {
         let Some(room) = self
             .session
@@ -1907,7 +1907,7 @@ impl GameService {
         self.player.update_hair_rigid(&self.session.anims);
 
         // cameraAt = Approach(cameraAt, 1, dt / 0.65) (references/Celeste.exe.cs.d/Celeste/Level.cs:1576).
-        // Easing is a render-side presentation (allowed by AGENTS.md 15.7); compute it in f32 then convert back to Fx.
+        // Easing is a render-side presentation (allowed by AGENTS.md 5.1); compute it in f32 then convert back to Fx.
         // The coroutine yields before advancing cameraAt, so the first transition tick keeps cameraAt=0.
         // references/Celeste.exe.cs.d/Celeste/Level.cs:1568-1577.
         let at = (t.ticks as f32 / TRANSITION_TICKS as f32).min(1.0);

@@ -7,7 +7,11 @@ A from-scratch rewrite of a 2D precision platformer engine (Rust).
 - **Client-authoritative networking**: the server is a pure relay and world state is not synced by default
 - **Cross-platform**: Windows / Linux / macOS (aarch64)
 
-See [`AGENTS.md`](AGENTS.md) for the full set of design constraints.
+See [`AGENTS.md`](AGENTS.md) for the rules,
+[`docs/intentional-deviations.md`](docs/intentional-deviations.md) for the
+deliberate differences from vanilla, and
+[`docs/implementation-status.md`](docs/implementation-status.md) for what is not
+done yet.
 
 ## Building with Nix (recommended)
 

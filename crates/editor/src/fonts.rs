@@ -1,7 +1,7 @@
 //! CJK font fallback and UI font configuration for the editor.
 //!
 //! egui ships only Latin/emoji faces, and its built-in proportional font is
-//! `Ubuntu-Light` which looks thin on HiDPI/modern displays. AGENTS.md 15.1
+//! `Ubuntu-Light` which looks thin on HiDPI/modern displays. AGENTS.md 4.8
 //! forbids adding a font crate, so a Chinese catalog would render as tofu and
 //! the Latin text would look spindly. This module:
 //!

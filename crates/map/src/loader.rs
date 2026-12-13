@@ -104,7 +104,7 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), MapError> {
     let tmp = tmp_path(path);
 
     // Teardown goes through a single cleanup path: no matter which of write/sync/rename fails, the temp
-    // file is not left behind (AGENTS.md 15.9: errors must not be swallowed, but garbage must not be left either).
+    // file is not left behind (AGENTS.md 5.1: errors must not be swallowed, but garbage must not be left either).
     let result = (|| -> io::Result<()> {
         let mut file = File::create(&tmp)?;
         file.write_all(bytes)?;

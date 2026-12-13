@@ -1,6 +1,6 @@
 //! In-process transport: for headless end-to-end tests.
 //!
-//! AGENTS.md 9 requires "2 headless clients, local network, run cooperative
+//! AGENTS.md 8.2 requires "2 headless clients, local network, run cooperative
 //! scenarios". This module provides an interconnect channel with no network
 //! dependency so that the test can run in CI.
 

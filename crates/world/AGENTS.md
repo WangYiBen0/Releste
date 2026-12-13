@@ -46,4 +46,4 @@ derive identity from slot-map iteration order.
 ## Verification
 
 - `cargo test -p releste-world`
-- Snapshot -> restore must be idempotent (AGENTS.md 9).
+- Snapshot -> restore must be idempotent (AGENTS.md 8.2).

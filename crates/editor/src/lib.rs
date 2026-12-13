@@ -13,7 +13,7 @@
 //! - [`settings`]: persisted editor settings (fallback font + UI scale) in
 //!   `$XDG_CONFIG_HOME/releste/editor.toml`.
 //!
-//! # Manual checklist (AGENTS.md 9: pure UI code gets no unit
+//! # Manual checklist (AGENTS.md 8.2: pure UI code gets no unit
 //! tests, but does need a checklist)
 //! - [ ] A round trip through Open / Save / Save As leaves the map unchanged
 //! - [ ] Undo / redo matches the world state after 50 consecutive operations

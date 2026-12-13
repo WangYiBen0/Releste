@@ -75,7 +75,7 @@ fn main() -> ExitCode {
     if l10n.missing_keys().is_empty() {
         info!(locale = %locale, root = %root.display(), "language loaded");
     } else {
-        // AGENTS.md 15.9: never swallow it quietly.
+        // AGENTS.md 5.1: never swallow it quietly.
         warn!(
             locale = %locale,
             missing = l10n.missing_keys().len(),

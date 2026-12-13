@@ -1,6 +1,6 @@
 //! Pipeline orchestration: walk `assets-src/` and convert into `assets/`.
 //!
-//! See AGENTS.md 12 for the conversion map.
+//! See AGENTS.md 7.7 for the conversion map.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1333,7 +1333,7 @@ fn parse_backdrop(
         backdrop.fade_y = parse_fade_segments(spec, "fadey", &backdrop.texture);
     }
     // Session attributes not yet ported: they need Session flags / dream state; name them and warn
-    // first (must not be dropped silently, AGENTS.md 15.9).
+    // first (must not be dropped silently, AGENTS.md 5.1).
     for attr in ["flag", "notflag", "always", "dreaming"] {
         if attr_or(child, above, attr).is_some() {
             warn!(attribute = attr, texture = %backdrop.texture,

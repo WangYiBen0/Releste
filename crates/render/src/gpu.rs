@@ -1,6 +1,6 @@
 //! wgpu render backend.
 //!
-//! # Manual checklist (AGENTS.md 9: pure rendering code has no unit tests, but needs a checklist)
+//! # Manual checklist (AGENTS.md 8.2: pure rendering code has no unit tests, but needs a checklist)
 //! - [ ] After a window resize the image is neither stretched nor distorted (letterbox works)
 //! - [ ] With camera zoom 1.0, sprites within 320x180 align 1:1 with the art pixels
 //! - [ ] With many sprites (>5000) the draw call count equals the texture group count, and the frame time stays < 4ms
@@ -1647,18 +1647,9 @@ mod tests {
 
     /// A minimal executor: the crate carries no async runtime (the binary drives [`GpuRenderer::new`]).
     fn block_on<F: std::future::Future>(fut: F) -> F::Output {
-        use std::task::{Context, Poll, Wake, Waker};
+        use std::task::{Context, Poll, Waker};
 
-        struct Noop;
-        // clippy prefers `std::task::Waker::noop()`, which is only available from Rust
-        // 1.85; this workspace targets MSRV 1.80 (AGENTS.md 15.2), so the waker stays.
-        #[allow(clippy::manual_noop_waker)]
-        impl Wake for Noop {
-            fn wake(self: std::sync::Arc<Self>) {}
-        }
-
-        let waker = Waker::from(std::sync::Arc::new(Noop));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         let mut fut = std::pin::pin!(fut);
         loop {
             match fut.as_mut().poll(&mut context) {

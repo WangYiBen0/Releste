@@ -1,6 +1,6 @@
 //! Collaboration protocol definition.
 //!
-//! # Core principles (AGENTS.md 4.4 / 11)
+//! # Core principles (AGENTS.md 4.4 / 7.6)
 //! - **The world is not synced by default**. Syncing is opt-in, declared by the map's `sync_rule`.
 //! - Client-authoritative, pure-relay server: the server does not understand map content.
 //! - The protocol carries only three kinds of information: player avatars,

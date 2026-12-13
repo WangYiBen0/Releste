@@ -152,7 +152,7 @@ impl Particle {
 }
 
 /// Deterministic PRNG (splitmix64), identical to the backdrop one so replays and
-/// screenshots stay byte-stable. AGENTS.md 15.1 forbids adding a `rand` crate.
+/// screenshots stay byte-stable. AGENTS.md 4.8 forbids adding a `rand` crate.
 #[derive(Debug, Clone, Copy)]
 struct SplitMix64(u64);
 

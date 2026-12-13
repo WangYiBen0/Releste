@@ -13,7 +13,7 @@
 //!    `tick=... field: expected ... got ... (delta ... > tol ...)`
 //!    and exits 1 -- that single line is enough for an LLM to locate the issue.
 //! 4. **Bad config must blow up**: every TOML struct is `deny_unknown_fields`,
-//!    so a misspelled key is an error, never a silent default (AGENTS.md 15.9).
+//!    so a misspelled key is an error, never a silent default (AGENTS.md 5.1).
 //!
 //! All three entry points are in `releste --help`:
 //!
@@ -675,7 +675,7 @@ jump = true
         assert!(!input_at(&script, 4).jump);
     }
 
-    /// A misspelled key must be an error, never a silent default (AGENTS.md 15.9).
+    /// A misspelled key must be an error, never a silent default (AGENTS.md 5.1).
     #[test]
     fn unknown_keys_are_rejected() {
         let text = r#"

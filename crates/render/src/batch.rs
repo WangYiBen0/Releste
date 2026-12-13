@@ -1,7 +1,7 @@
 //! Sprite batching.
 //!
 //! # Goal
-//! Keep the per-frame render submission budget under 4ms (AGENTS.md 8). The core
+//! Keep the per-frame render submission budget under 4ms (AGENTS.md 8.1). The core
 //! technique is to sort hand-written draw calls by "layer -> texture" and merge
 //! them into a handful of draw calls.
 //!

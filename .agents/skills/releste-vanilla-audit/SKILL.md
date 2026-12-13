@@ -29,7 +29,7 @@ back to a vanilla file and line number. Work through the steps below in order.
    cached work (backdrops rebuild every frame; the old room only unloads when
    the transition finishes).
 5. Missing data or unimplemented paths must `warn_once` or be documented -
-   silent omission is forbidden (AGENTS.md 15.8/15.9).
+   silent omission is forbidden (AGENTS.md 5.1).
 
 ## 2. Tests
 
@@ -37,7 +37,7 @@ back to a vanilla file and line number. Work through the steps below in order.
   **vanilla numbers**, not "reasonable" ones - e.g. `jump pins at JUMP_SPEED`,
   `v2_fixture_still_loads_and_migrates`.
 - Pure rendering code may skip tests, but then the commit message must carry a
-  manual checklist (AGENTS.md 9).
+  manual checklist (AGENTS.md 8.2).
 
 ## 3. Pre-commit gate (all of it, in order)
 

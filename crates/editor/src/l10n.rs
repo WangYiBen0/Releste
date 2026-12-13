@@ -2,7 +2,7 @@
 //!
 //! # Why this exists in the editor crate
 //!
-//! AGENTS.md 15.1 forbids new crates and new dependencies, so l10n is a module,
+//! AGENTS.md 4.8 forbids new crates and new dependencies, so l10n is a module,
 //! not a crate. It has no egui dependency, so it is unit-testable headlessly and
 //! reusable by the upcoming `releste edit` CLI subcommand (ROADMAP Appendix B).
 //!
@@ -52,7 +52,7 @@ pub const CATALOG_FILE: &str = "editor.toml";
 ///
 /// Only *fatal* configuration problems are errors. A missing or malformed
 /// catalog is not fatal - it degrades to the fallback chain with a
-/// `tracing::warn!` (AGENTS.md 15.9).
+/// `tracing::warn!` (AGENTS.md 5.1).
 #[derive(Debug, Error)]
 pub enum L10nError {
     /// The catalog file could not be read.
@@ -338,7 +338,7 @@ impl Localizer {
         let requested_catalog = Catalog::load(root, requested);
 
         // An unknown locale is not fatal, but it must not pass silently: the
-        // user asked for a language and is about to get English (AGENTS.md 15.9).
+        // user asked for a language and is about to get English (AGENTS.md 5.1).
         if requested_catalog.is_none() && *requested != Locale::source() {
             tracing::warn!(
                 locale = %requested,

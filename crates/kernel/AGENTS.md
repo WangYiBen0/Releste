@@ -28,7 +28,7 @@ impl Kernel {
 ```
 
 - `dt` is always `Fx` (fixed-point) and always `1/60`; never accept a variable
-  timestep (AGENTS.md 15.7).
+  timestep (AGENTS.md 5.1).
 - Frame IDs are monotonic.
 - A service declared twice is a configuration error; `Kernel::with` panics with
   the duplicate name.
@@ -36,4 +36,4 @@ impl Kernel {
 ## Verification
 
 - `cargo test -p releste-kernel`
-- Property tests for monotonic frame IDs and event order (AGENTS.md 9).
+- Property tests for monotonic frame IDs and event order (AGENTS.md 8.2).

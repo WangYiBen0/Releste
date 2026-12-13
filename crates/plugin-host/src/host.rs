@@ -3,7 +3,7 @@
 //! The scan is driven entirely by `plugin.toml` -- nothing is `dlopen`ed until a
 //! plugin has been chosen for loading. One broken plugin must never hide the
 //! other N: every failure is a `[WARN]` plus a skipped entry, and the host
-//! keeps running (ROADMAP Appendix C rule 8, AGENTS.md 15.8/15.9).
+//! keeps running (ROADMAP Appendix C rule 8, AGENTS.md 5.1).
 
 // wasm has no dynamic loader: the loader and the whole host-callback ABI surface
 // below are compiled for native targets only, which leaves the imports they use

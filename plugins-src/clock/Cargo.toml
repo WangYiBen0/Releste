@@ -6,7 +6,7 @@ rust-version = "1.88"
 publish = false
 description = "Sample Releste .so plugin: logs one line per second of game time"
 
-# Standalone workspace: not part of the main workspace (AGENTS.md 15.1) and
+# Standalone workspace: not part of the main workspace (AGENTS.md 4.8) and
 # dependency-free, so `cargo build --release` needs no network.
 [workspace]
 

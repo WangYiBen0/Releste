@@ -2,7 +2,7 @@
 //!
 //! The subset is very regular: `<Tileset id path copy ignores>` + `<set mask tiles/>`,`
 //! never nested more than two levels, no CDATA, no entity references. We do not pull in a third-party XML
-//! library (AGENTS.md 15.1: dependencies not in `[workspace.dependencies]` must be discussed first);
+//! library (AGENTS.md 4.8: dependencies not in `[workspace.dependencies]` must be discussed first);
 //! instead a small scanner plus golden tests pin the real file.
 //!
 //! Known limitations (all boundaries of this family of files, listed here):

@@ -7,7 +7,7 @@
 //! keys move, C jumps, X dashes, Z/V/LeftShift grabs, Enter pauses. This engine
 //! persists them in TOML (the stack spec forbids JSON): a missing section or an
 //! unknown key name falls back per action and warns; it never panics
-//! (AGENTS.md 15.8/15.9).
+//! (AGENTS.md 5.1).
 //!
 //! # Layers
 //!

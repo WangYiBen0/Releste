@@ -43,11 +43,11 @@ skipped entries and the pushed entities, so hot reload can be logged and tested.
   cases (AGENTS.md 4.3).
 - Patches only affect entities they explicitly mention.
 - Errors are not swallowed: a skipped patch warns, a rollback errors
-  (AGENTS.md 15.9).
+  (AGENTS.md 5.1).
 
 ## Verification
 
 - `cargo test -p releste-reload` (includes `tests/hot_reload.rs`, a real
   filesystem + `FileWatcher` end-to-end test).
 - Property tests with random patch sequences: world invariants must hold
-  (required by AGENTS.md 9).
+  (required by AGENTS.md 8.2).

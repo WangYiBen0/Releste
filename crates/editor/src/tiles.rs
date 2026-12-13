@@ -7,7 +7,7 @@
 //! rectangle into that page. egui then draws the sub-rectangle.
 //!
 //! Layering: no egui here. Everything is plain data plus an RGBA page, so the
-//! mapping is unit-testable without a GPU (AGENTS.md 9).
+//! mapping is unit-testable without a GPU (AGENTS.md 8.2).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

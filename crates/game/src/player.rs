@@ -1,6 +1,6 @@
 //! Player simulation: an 8x11 AABB against the tile grid, solved with separated axes.
 //!
-//! All state is [`Fx`] (AGENTS.md 15.7), and the time step is always
+//! All state is [`Fx`] (AGENTS.md 5.1), and the time step is always
 //! [`FIXED_DT`](releste_math::FIXED_DT).
 //!
 //! Relationship to vanilla (`references/Celeste.exe.cs.d`, behavioral reference):
@@ -6004,7 +6004,7 @@ mod tests {
     /// cargo test -p releste-game print_walk_cycle_trace -- --ignored --nocapture
     /// ```
     ///
-    /// It only prints and never asserts, hence `#[ignore]` (AGENTS.md 9: pure rendering
+    /// It only prints and never asserts, hence `#[ignore]` (AGENTS.md 8.2: pure rendering
     /// code is exempt from tests but needs a manual checklist). Before the fix this was
     /// `idle` all the way: position moving, legs not.
     #[test]

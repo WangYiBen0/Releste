@@ -33,10 +33,10 @@ pub enum SimCommand {
 - **Lua must never directly manipulate `World` or physics state** (AGENTS.md
   4.5). Every side effect is a queued `SimCommand`.
 - Durations are `DurationFrames` (fixed 60 Hz frames), never seconds of `f32`
-  simulation time (AGENTS.md 15.7).
+  simulation time (AGENTS.md 5.1).
 - A script cannot block the frame; commands are drained on the next tick.
 - Script errors are logged with `tracing::warn`; they never panic the game
-  (AGENTS.md 15.9).
+  (AGENTS.md 5.1).
 
 ## Verification
 

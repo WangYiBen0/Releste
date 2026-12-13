@@ -278,7 +278,7 @@ impl GameApp {
         self.set_paused(true);
     }
 
-    /// Create the wgpu device. `pollster` is not pulled in (AGENTS.md 15.1).
+    /// Create the wgpu device. `pollster` is not pulled in (AGENTS.md 4.8).
     fn init_gpu(window: Arc<Window>) -> anyhow::Result<GpuRenderer> {
         let size = window.inner_size();
         let config = GpuRendererConfig {
@@ -1416,27 +1416,15 @@ fn new_event_loop() -> anyhow::Result<EventLoop<()>> {
     EventLoop::new().map_err(|e| anyhow::anyhow!("event loop: {e}"))
 }
 
-/// A hand-written future blocker.
+/// A minimal future blocker.
 ///
 /// wgpu's `request_adapter` / `request_device` return futures while window startup is
-/// synchronous. This blocks and waits without pulling in the `pollster` dependency (AGENTS.md 15.1).
-///
-/// # Why `clippy::manual_noop_waker` is allowed
-/// The standard library's `Waker::noop()` requires Rust 1.85, while this workspace's `rust-version` is locked to
-/// 1.80 -- AGENTS.md 15.2 forbids changing it. So a no-op waker is hand-written, with the reason stated here
-/// to satisfy AGENTS.md 5.1.
-#[allow(clippy::manual_noop_waker)]
+/// synchronous. This blocks and waits without pulling in the `pollster` dependency (AGENTS.md 4.8).
 fn pollster_block_on<F: std::future::Future>(fut: F) -> F::Output {
     use std::pin::pin;
-    use std::task::{Context, Poll, Wake, Waker};
+    use std::task::{Context, Poll, Waker};
 
-    struct NoopWaker;
-    impl Wake for NoopWaker {
-        fn wake(self: Arc<Self>) {}
-    }
-
-    let waker = Waker::from(Arc::new(NoopWaker));
-    let mut cx = Context::from_waker(&waker);
+    let mut cx = Context::from_waker(Waker::noop());
     let mut fut = pin!(fut);
 
     loop {

@@ -23,7 +23,7 @@ copy `releste` picks the plugin up on the next boot:
 ## Layout
 
 - `plugins-src/<name>/` - plugin **sources** (standalone cdylib crates; not in
-  the main workspace, zero dependencies, AGENTS.md 15.1).
+  the main workspace, zero dependencies, AGENTS.md 4.8).
 - `plugins/<name>/` - what the game actually loads: `plugin.toml` + the
   artifact. `*.so` is gitignored; the manifest is committed.
 

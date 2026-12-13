@@ -39,7 +39,7 @@
 //! At the same time `properties` / `Props.fields` moves from `HashMap` to `BTreeMap`:
 //! `HashMap` iterates in `RandomState` order, so two serializations of the same map
 //! differ byte for byte and content hashing is therefore unusable (ROADMAP E.8 / E.9 #3),
-//! and since `HashMap`'s `PartialEq` ignores order the roundtrip test in AGENTS.md 9 never caught it.
+//! and since `HashMap`'s `PartialEq` ignores order the roundtrip test in AGENTS.md 8.2 never caught it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

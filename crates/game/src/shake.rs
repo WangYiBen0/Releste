@@ -35,7 +35,7 @@ const ROLL_INTERVAL_BITS: i64 = (Fx::ONE as i64) * 4 / 100;
 /// screenshot - always produces the same shake offsets.
 ///
 /// Identical to the backdrop flake generator in [`crate::backdrop`] (that one is
-/// private to its module); AGENTS.md 15.1 forbids pulling in a `rand` crate for this.
+/// private to its module); AGENTS.md 4.8 forbids pulling in a `rand` crate for this.
 #[derive(Debug, Clone, Copy)]
 struct SplitMix64(u64);
 

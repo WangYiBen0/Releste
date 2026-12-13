@@ -2,15 +2,23 @@
 
 ## 1. Project Goals
 
-Releste is a **from-scratch rewrite** of a 2D precision platformer engine with the following objectives:
+Releste is a **from-scratch rewrite** of a 2D precision platformer engine with
+the following objectives:
 
-- **Hot-reloadable maps as a first-class citizen** - change `.map` files while running and they take effect in seconds without restarting the process.
-- **Reuse original Celeste art, audio, and map data** - convert once offline, load only the engine-native format at runtime.
-- **Client-authoritative networking** - the server is a pure relay; world state is not synchronized by default. "Unsynchronized worlds" are a feature, not a bug.
+- **Hot-reloadable maps as a first-class citizen** - change `.map` files while
+  running and they take effect in seconds without restarting the process.
+- **Reuse original Celeste art, audio, and map data** - convert once offline,
+  load only the engine-native format at runtime.
+- **Client-authoritative networking** - the server is a pure relay; world state
+  is not synchronized by default. "Unsynchronized worlds" are a feature, not a
+  bug.
 - **Cross-platform** (Windows, Linux, macOS, and potentially Wasm).
 - **Full control** - not built on Everest, FNA, or MonoGame.
 
-**This is not a Celeste remake.** Celeste is a reference. The entity system, map format, scripting layer, and networking layer are all redesigned.
+**This is not a Celeste remake.** The entity system, map format, scripting layer
+and networking layer are redesigned; the deliberate differences from vanilla are
+listed in `docs/intentional-deviations.md`, with player-level deviations in
+`docs/player-parity.md` 2.
 
 ## 2. Locked Technology Stack
 
@@ -18,7 +26,7 @@ Releste is a **from-scratch rewrite** of a 2D precision platformer engine with t
 |---|---|---|
 | Language | **Rust** (stable, edition 2024) | Unified across the project |
 | Rendering | **wgpu** + **winit** | No OpenGL, no SDL rendering layer |
-| Audio | **kira** (cpal transport) | Open source, wasm-capable. FMOD is an optional runtime plugin only - see 4.7 and `docs/audio-de-fmod.md` |
+| Audio | **kira** (cpal transport) | Open source, wasm-capable. FMOD is an optional runtime plugin only - see 4.7 |
 | Scripting | **mlua** (feature = `luajit`, `vendored`) | Cutscenes + per-room logic |
 | Networking (transport) | **laminar** (default) / **quinn** (optional) | Semi-reliable UDP / QUIC |
 | Server | **tokio** + **laminar** | Pure relay |
@@ -29,192 +37,150 @@ Releste is a **from-scratch rewrite** of a 2D precision platformer engine with t
 | Testing | **cargo test** + **proptest** | Use proptest for critical algorithms |
 | CLI | **clap** | - |
 
-**Prohibited:** `bevy_ecs`, `godot`, `macroquad`, `piston`, or any library binding to MonoGame/XNA/FNA.
+**Prohibited:** `bevy_ecs`, `godot`, `macroquad`, `piston`, or any library binding
+to MonoGame/XNA/FNA.
+
+### 2.1 Rust versions
+
+- **Edition 2024.** Adopt a new stable edition as soon as it ships; never
+  downgrade without an issue.
+- `rust-toolchain.toml` pins the development toolchain and is the single source
+  for Cargo and Nix. Keep it on the latest stable release.
+- `Cargo.toml` `rust-version` is the **MSRV** and tracks the edition floor
+  (currently 1.88, needed for edition-2024 let-chains). Raise it when the code
+  uses a newer feature; do not raise it casually.
+- Do not add `#![feature(...)]`; the workspace builds on stable.
 
 ## 3. Repository Structure
 
 ```text
 releste/
-  Cargo.toml            # workspace
-  Cargo.lock
-  AGENTS.md             # this file
-  CONTRIBUTING-i18n.md  # localisation workflow (contains catalog examples)
-  ROADMAP.md            # phased plan + Appendix A-E specs
-  README.md
-  flake.nix / flake.lock
-  rust-toolchain.toml
-  nix/                  # flake modules + lint scripts (pre-commit hooks, toolchain)
-  docs/                 # design notes: audio-de-fmod, i18n, player-parity, status
-  locales/<locale>/     # editor UI catalogs; the only non-ASCII files 5.4 allows
-
-  crates/
-    kernel/             # main loop, ServiceRegistry, EventBus, FrameId
-    world/              # ECS, EntityRegistry, Schema, components
-    map/                # map parsing/serialization/diff
-    reload/             # FileWatcher, Patch, conflict resolution
-    render/             # wgpu renderer, camera, batching
-    audio/              # mixer + backend trait (kira default, FMOD optional plugin)
-    input/              # input sampling (1kHz), virtual buttons
-    script/             # mlua integration, CutsceneBridge
-    plugin-host/        # plugin loader, Fiber/scope, capability registry
-    net-client/         # client networking (avatar, coop protocol)
-    net-server/         # server (binary crate)
-    editor/             # egui map editor (binary crate)
-    game/               # the `releste` game binary (window, sim, plugin boot)
-    math/               # fixed-point Fx, Vec2, Rect
-
-  tools/
-    content-pipeline/   # original assets -> engine format (binary crate)
-
-  plugins-src/          # sample plugin sources (standalone cdylib crates,
-                        #   own workspace; see plugins-src/clock/README.md)
-
-  # ---- runtime / distribution layout (ROADMAP Appendix C) ------------
-  # What the shipped tree looks like. The game resolves all of these
-  # relative to its own executable -- never a hard-coded absolute path.
-  plugins/              # plugin manifests + .wasm / .so artifacts, hot-plugged
-  maps/<namespace>/     # authored maps; namespace matches the atlas namespace
-  resources/<namespace>/ # material packs: atlas/, dialog/, audio/, skins/
-  libs/                 # optional user-provided native libs (only the legacy
-                        #   FMOD plugin needs them)
-
-  # ---- build inputs (gitignored) ------------------------------------
-  assets-src/           # original Celeste assets (user-provided)
-  assets/               # converted output (gitignored; see README)
-  references/           # vanilla Celeste binaries/decompiled sources (~13 GB, not committed)
+  AGENTS.md         # cross-crate rules (this file)
+  crates/           # kernel, world, map, reload, render, audio, input, script,
+                    #   plugin-host, net-client, net-server, editor, game, math
+  tools/            # content-pipeline (vanilla assets -> engine formats)
+  plugins-src/      # sample plugin sources (standalone cdylib workspace)
+  docs/             # design notes, parity ledgers, implementation status
+  plugins/          # runtime plugin manifests + .wasm / .so (hot-plugged)
+  maps/<ns>/        # authored maps
+  resources/<ns>/   # atlas/, audio/, dialog/, skins/ material packs
+  libs/             # optional user-provided native libraries
 ```
 
-**Namespaces are shared.** `maps/<namespace>/` and `resources/<namespace>/` use the *same* namespace string, so an atlas and the rooms consuming it resolve together. A missing namespace is a warning, never a crash.
+- **Namespaces are shared.** `maps/<namespace>/` and `resources/<namespace>/`
+  use the same namespace string; a missing namespace warns, never crashes.
+- **Nothing under `plugins/`, `resources/` or `libs/` is compiled into the
+  binary.** They are read at runtime, which is what makes them hot-pluggable.
+- **Cargo workspace.** One `Cargo.lock`, versions in
+  `[workspace.dependencies]` (see 4.8).
+- **Rules nest.** Module contracts live in `crates/*/AGENTS.md` and
+  `tools/content-pipeline/AGENTS.md`, and load only when that area is read. Link
+  to them instead of restating a module rule here.
 
-**Nothing here may be compiled into the binary.** `plugins/`, `resources/` and `libs/` are read at runtime - that is what makes them hot-pluggable (see ROADMAP Appendix D).
-
-**Cargo workspace.** All crates share one `Cargo.lock`; use `[workspace.dependencies]` to unify versions.
-
-**Rules nest.** This root file holds the cross-crate invariants. Module contracts live next to the code (`crates/kernel/AGENTS.md`, `crates/world/AGENTS.md`, `crates/map/AGENTS.md`, `crates/reload/AGENTS.md`, `crates/script/AGENTS.md`, `crates/net-client/AGENTS.md`, `tools/content-pipeline/AGENTS.md`) and are loaded only when that area is read. Do not restate a module rule here - link to the nested file.
+Full annotated tree and the distribution layout: `docs/repository-layout.md`.
 
 ## 4. Core Invariants
 
 Violating any of the following is an automatic rejection in code review.
+Rationale and failure modes: `docs/core-invariants.md`.
 
-### 4.1 Kernel Must Not Know Game Logic
+### 4.1 Kernel must not know game logic
 
-`crates/kernel/` **must not** depend on `world`, `render`, `audio`, `script`, or any business crate. The kernel only knows the `Service` trait, `EventBus`, and `FrameId`.
+`crates/kernel/` must not depend on `world`, `render`, `audio`, `script`, `map`
+or any business crate. It knows only `Service`, `EventBus` and `FrameId`.
 
-### 4.2 Maps Are Data, Not Code
+### 4.2 Maps are data, not code
 
-`.map` files must **never** contain logic. Entities only reference the engine registry via `EntityKindId`. Lua scripts in maps may only interact with high-level APIs such as `world`, `camera`, and `audio`.
+`.map` files contain no logic. Entities reference the registry by
+`EntityKindId`; map Lua may only use high-level APIs (`world`, `camera`,
+`audio`).
 
-### 4.3 Hot Reload Must Not Restart or Lose Session State
+### 4.3 Hot reload must not restart or lose session state
 
-After modifying a `.map` file:
+After a `.map` edit, player position, velocity, state and carried objects are
+preserved, static entities are diffed by stable ID, and the camera is
+recalculated but not reset. If a change cannot be a patch, extend the patch set;
+never restart the process.
 
-- Player position, velocity, and state **must be preserved**.
-- Carried objects **must be preserved**.
-- Static entities are diffed by ID.
-- The camera is recalculated but not reset.
+### 4.4 Worlds are not synchronized by default
 
-If any map change requires a restart to take effect, discuss it before implementing.
+The server is a relay: avatars, cooperative protocol messages and explicitly
+declared sync events only. Synchronization is opt-in per entity through a map
+`sync_rule`; do not add "sync everything" fallbacks.
 
-### 4.4 Worlds Are Not Synchronized by Default
+### 4.5 Cutscenes must not touch simulation
 
-The networking layer must **not** assume that any entity needs to be synchronized. Synchronization must be explicitly declared in the map:
+Lua queues `SimCommand` values on the `CutsceneBridge`; the simulation consumes
+them next tick. Lua never holds `&mut World` and never modifies physics.
 
-```toml
-[[sync_rule]]
-kind = "SharedDoor"
-mode = "flag"
-flag = "door_open"
-```
+### 4.6 Original formats only appear at build time
 
-The server **does not understand** map content. It only relays: player avatars, cooperative protocol messages, and explicitly synchronized events.
+Runtime crates must not parse `.bin`, `.xnb`, `.meta` or FMOD `.bank`. Those
+formats exist only in `tools/content-pipeline/`.
 
-### 4.5 Cutscenes Must Not Touch Simulation
+### 4.7 FMOD is optional and user-provided (legacy path)
 
-Lua scripts drive the simulation via the `CutsceneBridge` command queue. **Lua must never directly modify physics state.**
+The default stack is kira + cpal. FMOD exists only as an optional runtime
+plugin: do not vendor it, do not link/probe/`dlopen` it at build time, and fall
+back to kira with the documented `tracing::warn` when the user library is
+missing. Sound must keep working from converted assets.
 
-### 4.6 Original Formats Only Appear at Build Time
+### 4.8 Dependency additions
 
-Runtime crates (`crates/`) must **not** contain parsing code for `.bin`, `.xnb`, `.meta`, or FMOD `.bank` files. These only appear in `tools/content-pipeline/`.
-
-### 4.7 FMOD Is Optional and User-Provided (Legacy Path)
-
-The default audio stack is fully open source (kira + cpal, AGENTS.md 2).
-FMOD survives only as an **optional runtime plugin**
-(`plugins-src/audio-fmod/`, see `docs/audio-de-fmod.md`) for bit-exact
-vanilla mixing and for mods that ship FMOD banks. Rules for that plugin:
-
-- Do not vendor FMOD binaries. The core workspace must not link, probe, or
-  dlopen FMOD at build time; only the plugin may `libloading`-open it.
-- If the plugin is selected but the library is missing, log the error
-  below with `tracing::warn` and fall back to the kira backend:
-
-```
-error: FMOD library not found.
-Download from https://www.fmod.com/download
-Place libfmod.so / fmod.dll / libfmod.dylib in:
-  - Linux: /usr/local/lib/ or $LD_LIBRARY_PATH
-  - Windows: alongside the .exe
-  - macOS: /usr/local/lib/ or DYLD_LIBRARY_PATH
-```
-
-- The game must remain fully playable with sound when the plugin is absent
-  (converted assets cover the vanilla sound set; unconverted mod banks are
-  the only loss).
+`[workspace.dependencies]` is the allow-list. Add a dependency there first (or
+open an issue to discuss); do not add a direct per-crate dependency outside it.
 
 ## 5. Code Style
 
+Examples and rationale: `docs/code-style.md`.
+
 ### 5.1 Rust
 
-- `#![deny(warnings)]` in CI; if locally allowing warnings with `#[allow]`, include a clear reason.
-- All public APIs must have doc comments.
-- Use `thiserror` for error types; **libraries must not panic** - propagate errors with `Result`. The one intentional exception is startup wiring (`Kernel::with` on a duplicate service id), documented in `crates/kernel/AGENTS.md`.
-- Applications (`bin`) may use `anyhow`, but must include context.
-- Prefer `crossbeam` or `flume` channels for concurrency; **avoid shared mutable state**.
-- Avoid allocations on hot paths (pre-allocate `Vec`s, use `SmallVec`, use object pools).
-- Only use SIMD if profiling proves it necessary.
+- `#![deny(warnings)]` in CI; any local `#[allow]` needs a reason.
+- All public APIs have doc comments; `unsafe` blocks carry `// SAFETY:`.
+- `thiserror` for library errors; libraries must not panic - propagate `Result`.
+  The one allowed panic is startup wiring (`Kernel::with` with a duplicate
+  service id, `crates/kernel/AGENTS.md`). Applications may use `anyhow` with
+  context.
+- **Simulation uses `Fx` (fixed-point), never `f32`.** Convert at the render or
+  input boundary only.
+- Never swallow errors; log at least `tracing::warn` with context.
+- Prefer `flume` / `crossbeam` channels over shared mutable state.
+- Avoid allocations on hot paths (pre-allocate, `SmallVec`, object pools).
+- Use SIMD only when a profile shows the stage over budget (8.1).
 
 ### 5.2 Naming
 
-- Types: `PascalCase`; functions/variables: `snake_case`.
-- Constants: `SCREAMING_SNAKE_CASE`.
-- Modules: `snake_case`.
-- **No Hungarian notation**; do not use `_t` or `_p` suffixes.
+- Types `PascalCase`; functions/variables/modules `snake_case`; constants
+  `SCREAMING_SNAKE_CASE`.
+- No Hungarian notation, no `_t` / `_p` suffixes; modules name their content,
+  not their layer (`mixer`, `batch`, not `utils`).
 
 ### 5.3 Commits
 
 - One logical change per commit.
-- **Conventional Commits**: `type(scope): imperative summary`, subject <= 72 chars,
-  no trailing period.
-  - `type`: any Conventional Commits type - `build` `chore` `ci` `docs` `feat`
-    `fix` `perf` `refactor` `revert` `style` `test`. Add `!` before `:` for a
-    breaking change (`feat(map)!: ...`).
-  - `scope`: optional; the affected crate/module (`player`, `map`, `render`, ...),
-    or `workspace` / `repo` for tree-wide changes. Several scopes are allowed,
-    comma-separated: `fix(game,render): ...`.
-  - `fix(player): collide across room seams and snap to world-cell edges`
-  - `feat(map): add dump_rooms example for seam analysis`
-  - `chore(workspace): normalize all package and binary names to releste`
-- The `commit-msg` hook (`nix/hooks.nix`, script in
-  `nix/scripts/releste-check-commit-msg.sh`) rejects a subject that breaks this
-  rule. Merge commits, git-generated `Revert "..."` and temporary
-  `fixup!` / `squash!` / `amend!` subjects are exempt.
-- For commits involving original asset conversion, include the source asset path(s).
+- **Conventional Commits**: `type(scope)!: imperative summary`, subject <= 72
+  characters, no trailing period.
+  - Types: `build` `chore` `ci` `docs` `feat` `fix` `perf` `refactor` `revert`
+    `style` `test`.
+  - Scope is the crate/module (`player`, `map`, `render`, ...), `workspace` or
+    `repo`; several scopes are comma-separated (`fix(game,render): ...`).
+  - `!` marks a breaking change.
+- The `commit-msg` hook (`nix/hooks.nix`,
+  `nix/scripts/releste-check-commit-msg.sh`) enforces this. Merge commits,
+  git-generated `Revert "..."` and `fixup!` / `squash!` / `amend!` are exempt.
+- Asset-conversion commits include the source asset path(s).
 
 ### 5.4 Text and encoding
 
-- Every tracked file is **ASCII-only** (`0x00`-`0x7F`). The editor's localisation
-  catalogs under `locales/<locale>/` are the only exception; the ASCII gate
-  exempts paths matching `*l10n*`, `*i18n*`, `*locale*`, `*.po` and `*.ftl`.
-- Comments, documentation and commit messages are written in English.
-- Use ASCII forms: `->` instead of an arrow glyph, `x` instead of a
-  multiplication sign, `<=` / `>=` instead of the comparison glyphs, `...`
-  instead of an ellipsis, `-` instead of an em dash, and `15.7` (or
-  `AGENTS.md 15.7`) instead of a section sign.
-- Box-drawing characters are not allowed either: draw trees and diagrams with
-  ASCII (`|--`, `` `-- ``, `|`) and keep the columns aligned.
-- The `ascii` pre-commit hook checks every staged file, and
-  `nix build .#checks.<system>.pre-commit` runs the same check over the whole
-  tree. Run `grep -nP '[^\x00-\x7F]' <files>` before committing.
+- Every tracked file is **ASCII** (`0x00`-`0x7F`). Localisation catalogs under
+  `locales/` and `CONTRIBUTING-i18n.md` are exempt (the hook also exempts
+  `*l10n*`, `*i18n*`, `*locale*`, `*.po`, `*.ftl`).
+- Comments, docs and commit messages are English.
+- Use `->`, `x`, `<=` / `>=`, `...`, `-`, and `AGENTS.md 5.4` instead of the
+  corresponding Unicode glyphs; draw trees with ASCII (`|--`, `` `-- ``, `|`).
+- `nix build .#checks.<system>.pre-commit` runs the ascii, whitespace, eof,
+  line-ending, nixfmt and rustfmt hooks over the whole tree.
 
 ## 6. Common Commands
 
@@ -226,7 +192,7 @@ cargo build -p releste-editor --release
 # Run
 cargo run -p releste-editor                       # map editor
 cargo run -p releste-net-server -- --port 7777    # server
-cargo run --bin releste                   # game
+cargo run --bin releste                           # game
 
 # Content pipeline (run once)
 cargo run -p releste-content-pipeline -- \
@@ -237,45 +203,42 @@ cargo run -p releste-content-pipeline -- \
 
 # Test
 cargo test --workspace
-cargo test -p releste-game -- --ignored          # print-only rendering diagnostics
+cargo test -p releste-game -- --ignored           # print-only rendering diagnostics
+
+# Lint / format
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+nix build .#checks.<system>.pre-commit
 
 # Profiling
 cargo flamegraph --bin releste
 ```
 
-## 7. Key Module Contracts
+## 7. Module Contracts
 
-Detailed contracts live next to the code and load only when that area is read.
-Only the cross-crate invariants stay here.
+Only the cross-crate invariants are listed here; each contract file has the
+types, rules and verification commands.
 
-### 7.1 `kernel`
+- **7.1 `kernel`** - `crates/kernel/AGENTS.md`. `dt` is always `Fx` and `1/60`.
+- **7.2 `world`** - `crates/world/AGENTS.md`. Entity ID is
+  `blake3(area_id || room_name || kind_id || x || y)`, first 8 bytes.
+- **7.3 `map`** - `crates/map/AGENTS.md`. Format is normative in ROADMAP
+  Appendix E; a schema change is a `MAP_VERSION` bump + chained migration +
+  golden fixture.
+- **7.4 `reload`** - `crates/reload/AGENTS.md`. Hot reload preserves player and
+  carried state and never restarts the process (4.3).
+- **7.5 `script`** - `crates/script/AGENTS.md`. Lua queues `SimCommand` and never
+  touches `World` (4.5).
+- **7.6 `net-client`** - `crates/net-client/AGENTS.md`. `Up` / `Down` /
+  `CarryMode`, carry state machine, client-authoritative relay (4.4).
+- **7.7 `content-pipeline`** - `tools/content-pipeline/AGENTS.md`. Asset mapping,
+  `.atlas` layout, `--flat`, bank decoding (4.6).
 
-Contract: `crates/kernel/AGENTS.md`. `dt` is always `Fx` and always `1/60`; the
-kernel knows no game logic (4.1).
+## 8. Performance and Testing
 
-### 7.2 `world`
+### 8.1 Budgets
 
-Contract: `crates/world/AGENTS.md`. Every map entity has a stable ID:
-`blake3(area_id || room_name || kind_id || x || y)`, first 8 bytes.
-
-### 7.3 `map`
-
-Contract: `crates/map/AGENTS.md`. The format is normative in ROADMAP Appendix E;
-a schema change is a `MAP_VERSION` bump + chained migration + golden fixture.
-
-### 7.4 `reload`
-
-Contract: `crates/reload/AGENTS.md`. Hot reload preserves player and carried
-state and never restarts the process (4.3).
-
-### 7.5 `script`
-
-Contract: `crates/script/AGENTS.md`. Lua queues `SimCommand`; it never touches
-`World` or physics directly (4.5).
-
-## 8. Performance Budget
-
-Target frame time: 16.67ms (60 FPS). Budgets:
+Target frame time: 16.67ms (60 FPS).
 
 | Stage | Budget | Monitoring |
 |---|---|---|
@@ -286,86 +249,64 @@ Target frame time: 16.67ms (60 FPS). Budgets:
 | Audio | < 0.5ms | kira mixer callback timing |
 | Networking | < 0.5ms | custom counters |
 
-**If any stage exceeds its budget by 2x, open an issue to discuss.** Use `tracing` spans in production with 1% sampling.
+Use `tracing` spans in production with 1% sampling. If a stage exceeds its budget
+by 2x, open an issue to discuss.
 
-## 9. Testing Strategy
+### 8.2 Testing strategy
 
 | Layer | Strategy |
 |---|---|
-| `kernel` | Unit tests + property tests (monotonic frame IDs, event order) |
-| `world` | Unit tests + snapshot roundtrip (`snapshot` -> `restore` must be idempotent) |
-| `map` | Roundtrip (parse -> serialize -> parse, results equal) |
+| `kernel` | Unit + property tests (monotonic frame IDs, event order) |
+| `world` | Unit + snapshot roundtrip (`snapshot` -> `restore` is idempotent) |
+| `map` | Roundtrip (parse -> serialize -> parse equals the document) |
 | `reload` | Property tests (random patch sequences, world invariants hold) |
 | `content-pipeline` | Golden tests (original samples -> expected output) |
-| End-to-end | Headless client x 2, local network, run cooperative scenarios |
+| End-to-end | Headless client x 2 on local network, cooperative scenarios |
 
-**Exception for not writing tests:** pure rendering code, pure UI code. In those cases, maintain a manual checklist.
+**Exception:** pure rendering and pure UI code get a manual checklist instead
+(linked from the crate's `AGENTS.md`).
 
-## 10. Hot Reload Workflow
+## 9. Hot Reload Workflow
 
 This is the core capability of the project. **No PR may regress it.**
 
-1. User edits `.map` in the editor and saves.
-2. `reload` crate's `FileWatcher` triggers (100ms debounce).
-3. `map` crate parses the new file.
-4. `reload::diff(old, new)` generates `Vec<Patch>`.
-5. `Reload::apply(&mut world, patches)` applies the batch:
-   - Player/carried state preserved.
-   - Static entities diffed by ID.
-   - Conflicts handled per 7.4.
-6. `render` receives `WorldChanged` event and rebuilds affected GPU resources.
-7. User sees changes; **session is uninterrupted.**
+1. The user edits a `.map` in the editor and saves.
+2. `reload`'s `FileWatcher` triggers (100ms debounce).
+3. `map` parses the new file.
+4. `reload::diff(old, new)` yields `Vec<Patch>`.
+5. `Reload::apply(&mut world, patches)` applies the batch: player/carried state
+   preserved, static entities diffed by ID, conflicts resolved
+   (`crates/reload/AGENTS.md`).
+6. `render` receives `WorldChanged` and rebuilds affected GPU resources.
+7. The user sees the change with the session uninterrupted.
 
-**Acceptance:** move a wall corner, save, see change, player not ejected, no frame drops.
+**Acceptance:** move a wall corner, save, see the change, player not ejected, no
+frame drops.
 
-## 11. Cooperative Networking Protocol
+## 10. Documentation and Status
 
-Client-authoritative, server relay; synchronization is opt-in (4.4). Message
-enums, `CarryMode` and the carry rules live in `crates/net-client/AGENTS.md`.
-
-## 12. Asset Pipeline
-
-**Convert once offline; do not do this at runtime.** Original formats never
-reach `crates/` (4.6). The mapping, `.atlas` layout, `--flat` rule and bank
-decoding contract live in `tools/content-pipeline/AGENTS.md`.
-
-## 13. Status Lives in `docs/`
+### 10.1 Status lives in `docs/`
 
 This file is **normative**: it states what must be true, not what is implemented
 today. Implementation status, open TODOs, known defects and "not done yet"
-caveats live in `docs/implementation-status.md` (per subsystem) and the phases in
-`ROADMAP.md`.
+caveats live in `docs/implementation-status.md`; the plan lives in `ROADMAP.md`.
 
 - Do not add checkboxes, status tables, dates, counts or "currently / not yet"
   notes to this file.
-- State the required end state here; record the gap in `docs/` and link it from
-  the code or design note that owns the gap.
 - When a rule cannot be met yet, implement the smallest real step, keep the rule,
   and add an honest row to `docs/implementation-status.md` in the same commit.
 - A test, hook or CI check is the only proof a rule holds; if none can express
-  the rule, say so explicitly in the section that states it.
+  the rule, say so in the section that states it.
 
-## 14. References
+### 10.2 References
 
-- Original Celeste decompiled source (`src.cs`) - **behavioral reference only**, not structural reference for code.
-- CelesteNet / MiaoNet protocol design - **networking reference only**; do not adopt their "world sync" assumptions.
+- Original Celeste decompiled source (`src.cs`) - **behavioural reference only**,
+  not a structural reference.
+- CelesteNet / MiaoNet protocol design - **networking reference only**; do not
+  adopt their world-sync assumptions.
 - GGPO rollback paper - **not adopted, but worth reading**.
-
-## 15. Hard Constraints for AI Agents
-
-1. **Do not add new crates** unless already listed in `[workspace.dependencies]`, or first open an issue to discuss.
-2. **Keep `Cargo.toml` on the newest stable edition** (currently 2024) and let `rust-version` track the edition floor; do not downgrade either without an issue.
-3. **Do not import any business crate** in `crates/kernel/`.
-4. **Do not put logic in maps** - only data.
-5. **Do not write hot-reload code** that requires restart to take effect.
-6. **Do not assume world synchronization** - sync is opt-in.
-7. **Do not use `f32` for simulation** - use `Fx` (fixed-point).
-8. **Do not panic** - use `Result`.
-9. **Do not silently swallow errors** - at minimum use `tracing::warn`.
-10. **Do not commit unformatted code** - run `cargo fmt` and `cargo clippy` first.
-
-Violating any of these results in PR rejection and required fixes.
 
 ---
 
-**Final note:** This file evolves with the project. If any rule blocks the right thing, **open an issue to discuss modifying this file** rather than bypassing it.
+**Final note:** If any rule here blocks the right thing, open an issue to discuss
+changing this file instead of bypassing it.
