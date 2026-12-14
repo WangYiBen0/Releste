@@ -190,7 +190,10 @@
         commonArgs
         // {
           inherit cargoArtifacts;
-          # Broken intra-doc links in the API docs are failures.
+          # Broken intra-doc links in the API docs are failures. Without `--workspace`,
+          # `cargo doc` in a virtual manifest only documents the default member, so
+          # every other crate's rustdoc lints went unchecked.
+          cargoDocExtraArgs = "--workspace";
           RUSTDOCFLAGS = "-D warnings";
         }
       );

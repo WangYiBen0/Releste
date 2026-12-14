@@ -209,6 +209,7 @@ cargo test -p releste-game -- --ignored           # print-only rendering diagnos
 # Lint / format
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 nix build .#checks.<system>.pre-commit
 
 # Profiling

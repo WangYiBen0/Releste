@@ -61,6 +61,7 @@
           echo "Build / test (exactly what CI runs):"
           echo "  nix build .#checks.\$system.fmt          # rustfmt + nixfmt"
           echo "  nix build .#checks.\$system.clippy       # -D warnings"
+          echo "  nix build .#checks.\$system.doc          # rustdoc, workspace-wide"
           echo "  nix build .#checks.\$system.unit-tests   # whole workspace suite"
           echo "  nix build .#checks.\$system.pre-commit   # git hooks"
           echo "  nix build                               # every binary"
