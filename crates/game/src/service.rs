@@ -290,7 +290,7 @@ pub struct GameService {
     /// (`references/Celeste.exe.cs.d/Celeste/Player.cs:1863-1881`).
     camera_offset_inside: Vec<usize>,
     /// Trigger indices already fired in this room, so `OnEnter` runs once per overlap
-    /// (`references/Celeste.exe.cs.d/Celeste/Trigger.cs:100-130`).
+    /// (`references/Celeste.exe.cs.d/Celeste/Trigger.cs:30-42` `public virtual void OnEnter(Player player)`).
     triggers_fired: Vec<usize>,
     /// The player's respawn anchor (vanilla `Session.RespawnPoint`): the spawn point of the
     /// room the player enters, moved by `changeRespawnTrigger`
@@ -599,7 +599,7 @@ impl GameService {
     /// child of the room as world coordinates
     /// (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:230`) and `ClosestTo` keeps the first
     /// winner of a strict `<` distance-squared scan
-    /// (`references/Celeste.exe.cs.d/Celeste/Monocle/Calc.cs:430-444`), which is what
+    /// (`references/Celeste.exe.cs.d/Monocle/Calc.cs:430-444` `public static Vector2 ClosestTo(this List<Vector2> list, Vector2 to)`), which is what
     /// `session::room_spawn` implements.
     fn closest_spawn(room: &releste_map::Room, from: Vec2) -> Vec2 {
         crate::session::room_spawn(room, from).unwrap_or_else(|| {

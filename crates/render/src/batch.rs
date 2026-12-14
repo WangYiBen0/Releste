@@ -283,7 +283,7 @@ impl SpriteBatch {
             //
             // Vanilla reaches the same result one sprite at a time: `Player.Render` floors
             // `Sprite.RenderPosition` (references/Celeste.exe.cs.d/Celeste/Player.cs:1366-1367) and
-            // `Particle.Render` truncates `Position` (references/Celeste.exe.cs.d/Celeste/Monocle/Particle.cs:150).
+            // `Particle.Render` truncates `Position` (references/Celeste.exe.cs.d/Monocle/Particle.cs:150 `Vector2 position = new Vector2((int)Position.X, (int)Position.Y);`).
             // Doing it once at the batch keeps every present and future world draw on the
             // grid instead of relying on each call site to remember.
             //

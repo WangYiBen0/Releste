@@ -50,7 +50,7 @@ use releste_math::Vec2;
 pub const MAX_LIGHTS: usize = 64;
 
 /// Radius clamp vanilla applies when building a gradient
-/// (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:253` `Calc.Clamp(..., 0f, 120f)`).
+/// (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:253` `Calc.Clamp(vertexLight.StartRadius, 0f, 120f)`).
 pub const MAX_RADIUS: f32 = 120.0;
 
 /// One `VertexLight` in world space.

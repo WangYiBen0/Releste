@@ -2,7 +2,7 @@
 //!
 //! Vanilla keeps these apart by tag: the pause menu is `Tags.HUD | Tags.PauseUpdate`
 //! (`references/Celeste.exe.cs.d/Celeste/TextMenu.cs:741`), the HUD is rendered by its own
-//! 1920x1080 pass (`references/Celeste.exe.cs.d/Celeste/HiresRenderer.cs:1-74`), and
+//! 1920x1080 pass (`references/Celeste.exe.cs.d/Celeste/HiresRenderer.cs:1-73`), and
 //! `Level.Update` only ticks `PauseUpdate` entities while paused
 //! (`references/Celeste.exe.cs.d/Celeste/Level.cs:1847-1868`). The engine follows that shape:
 //!

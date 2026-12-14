@@ -2284,7 +2284,7 @@ pub(crate) fn room_containing(rooms: &[Room], pos: Vec2) -> Option<&Room> {
 /// `<player>` child of the room as world coordinates
 /// (`references/Celeste.exe.cs.d/Celeste/LevelData.cs:230`), and `ClosestTo` keeps the
 /// first winner of a strict `<` distance-squared scan
-/// (`references/Celeste.exe.cs.d/Celeste/Monocle/Calc.cs:430-444`), so ties resolve to
+/// (`references/Celeste.exe.cs.d/Monocle/Calc.cs:430-444` `public static Vector2 ClosestTo(this List<Vector2> list, Vector2 to)`), so ties resolve to
 /// the entity that appears first in the room.
 pub(crate) fn room_spawn(room: &Room, from: Vec2) -> Option<Vec2> {
     let mut best: Option<(Vec2, i64)> = None;

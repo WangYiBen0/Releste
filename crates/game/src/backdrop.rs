@@ -108,7 +108,7 @@ impl Snow {
             // 2^31 / (65536 * 5 px/tick) ticks, about 109 seconds of snow, which panics
             // in debug builds and silently wraps in release. The render path already
             // reduces each flake modulo the viewport
-            // (references/Celeste.exe.cs.d/Celeste/Snow.cs:86 `mod(Position.X - camera.X, 320f)`),
+            // (references/Celeste.exe.cs.d/Celeste/Snow.cs:91 `mod(particles[j].Position.X - camera.X, 320f)`),
             // so wrapping here is identical on screen and only stops the drift growing.
             if p.x < Fx::zero() {
                 p.x += view_w;

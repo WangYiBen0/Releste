@@ -1359,7 +1359,7 @@ fn light_at(world: vec2<f32>) -> vec3<f32> {
 }
 
 // Gaussian blur of the light buffer
-// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:216 `GaussianBlur.Blur(...)`).
+// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:216 `GaussianBlur.Blur((RenderTarget2D)GameplayBuffers.Light, GameplayBuffers.TempA, GameplayBuffers.Light);`).
 //
 // Vanilla blurs a 320x180 four-channel target with two separable passes. This samples the
 // light function on a 5x5 cross in world space instead: no intermediate target, but only
