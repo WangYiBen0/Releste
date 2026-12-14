@@ -1,6 +1,6 @@
 # Script Agent Constraints
 
-Rules for `crates/script`. Root invariants: `AGENTS.md` 4.5, 7.5 and 15.7.
+Rules for `crates/script`. Root invariants: `AGENTS.md` 4.5, 7.5 and 5.1.
 
 ## Scope
 

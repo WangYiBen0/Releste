@@ -47,7 +47,7 @@ to MonoGame/XNA/FNA.
 - `rust-toolchain.toml` pins the development toolchain and is the single source
   for Cargo and Nix. Keep it on the latest stable release.
 - `Cargo.toml` `rust-version` is the **MSRV** and tracks the edition floor
-  (currently 1.88, needed for edition-2024 let-chains). Raise it when the code
+  (1.88, needed for edition-2024 let-chains). Raise it when the code
   uses a newer feature; do not raise it casually.
 - Do not add `#![feature(...)]`; the workspace builds on stable.
 
@@ -92,8 +92,9 @@ or any business crate. It knows only `Service`, `EventBus` and `FrameId`.
 ### 4.2 Maps are data, not code
 
 `.map` files contain no logic. Entities reference the registry by
-`EntityKindId`; map Lua may only use high-level APIs (`world`, `camera`,
-`audio`).
+`EntityKindId`; map Lua may only use the high-level host surface (`world`,
+`camera`, `audio`, and the queueing helpers `spawn`, `set_player_state`,
+`end_cutscene`).
 
 ### 4.3 Hot reload must not restart or lose session state
 

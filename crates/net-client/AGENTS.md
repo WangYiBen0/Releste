@@ -1,6 +1,6 @@
 # Net Client Agent Constraints
 
-Rules for `crates/net-client`. Root invariants: `AGENTS.md` 4.4 and 11.
+Rules for `crates/net-client`. Root invariants: `AGENTS.md` 4.4 and 7.6.
 
 ## Scope
 

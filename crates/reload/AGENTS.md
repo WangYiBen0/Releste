@@ -1,6 +1,6 @@
 # Reload Agent Constraints
 
-Rules for `crates/reload`. Root invariants: `AGENTS.md` 4.3, 7.4 and 10.
+Rules for `crates/reload`. Root invariants: `AGENTS.md` 4.3, 7.4 and 9.
 
 ## Scope
 

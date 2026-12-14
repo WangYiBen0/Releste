@@ -31,22 +31,16 @@ That is a placeholder, not an implementation -- see the note on each row.
 | Kind | drawn | sim | Notes |
 |---|---|---|---|
 | `player` | yes | yes | See `docs/player-parity.md` for the state gaps. |
-| `lamp` | yes | yes | Static scenery; vanilla adds only a `BloomPoint`
-  (`references/Celeste.exe.cs.d/Celeste/Lamp.cs:18`), which the lighting system renders. |
-| `introCar` | yes | partial | Body + wheels drawn. Vanilla's `IntroCar` also has a
-  collision body and a wake-up trigger; neither is simulated. |
+| `lamp` | yes | yes | Static scenery; vanilla adds only a `BloomPoint` (`references/Celeste.exe.cs.d/Celeste/Lamp.cs:18`), which the lighting system renders. |
+| `introCar` | yes | partial | Body + wheels drawn. Vanilla's `IntroCar` also has a collision body and a wake-up trigger; neither is simulated. |
 | `wire` | yes | yes | Own renderer (16-segment Bezier, `Wire.cs:32-43`). |
-| `introCrusher` | yes | partial | Autotiled box is drawn (`IntroCrusher.cs:23`); the
-  crushing movement is not simulated. |
+| `introCrusher` | yes | partial | Autotiled box is drawn (`IntroCrusher.cs:23`); the crushing movement is not simulated. |
 | `bridge` | yes | partial | Planks drawn; the sag/wobble state is not simulated. |
-| `flutterbird` | yes | **no** | Draws `idle00` **forever**. Vanilla animates and flees
-  (`references/Celeste.exe.cs.d/Celeste/FlutterBird.cs`). Static image = placeholder. |
-| `bird` | yes | **no** | Draws `crow00` forever. Vanilla flies a path, carries a player
-  and carries a `VertexLight` (`BirdNPC.cs:79`). The light is currently attached
-  separately by the lighting system, not by a simulated entity. |
+| `flutterbird` | yes | **no** | Draws `idle00` **forever**. Vanilla animates and flees (`references/Celeste.exe.cs.d/Celeste/FlutterBird.cs`). Static image = placeholder. |
+| `bird` | yes | **no** | Draws `crow00` forever. Vanilla flies a path, carries a player and carries a `VertexLight` (`BirdNPC.cs:79`). The light is attached separately by the lighting system, not by a simulated entity. |
 | `npc` | **no** | no | No sprite mapping; warns once and skips. |
 | `hahaha` | no | no | Deliberately draws nothing at spawn (`Hahaha.cs:19`); no simulation. |
-| `jumpThru` | **no** | no | Warns `no built-in sprite`; collision has no `JumpThru` kind either |
+| `jumpThru` | **no** | no | Warns `no built-in sprite`; collision has no `JumpThru` kind either. |
 | `trigger` | n/a | partial | See below. |
 
 **Known placeholder risk**: `flutterbird` and `bird` are the two entities that look
@@ -61,23 +55,13 @@ once per kind.
 
 | Kind | Fires | Notes |
 |---|---|---|
-| `eventTrigger` | log only | No cutscene host yet, so the event name is recorded and
-  logged; nothing plays. |
-| `changeRespawnTrigger` | **yes** | Actually moves the respawn point, snapped to the
-  nearest room spawn like vanilla `ChangeRespawnTrigger.Added`. |
-| `respawnTargetTrigger` | **yes** (transition only) | Classified as `TriggerKind::RespawnTarget`,
-  which is inert on overlap (vanilla `RespawnTargetTrigger` has no `OnEnter`,
-  `references/Celeste.exe.cs.d/Celeste/RespawnTargetTrigger.cs:1-18`); its target is consumed
-  when a transition ends, where it becomes the `Session.RespawnPoint`. |
+| `eventTrigger` | log only | No cutscene host yet, so the event name is recorded and logged; nothing plays. |
+| `changeRespawnTrigger` | **yes** | Actually moves the respawn point, snapped to the nearest room spawn like vanilla `ChangeRespawnTrigger.Added`. |
+| `respawnTargetTrigger` | **yes** (transition only) | Classified as `TriggerKind::RespawnTarget`, which is inert on overlap (vanilla `RespawnTargetTrigger` has no `OnEnter`, `references/Celeste.exe.cs.d/Celeste/RespawnTargetTrigger.cs:1-18`); its target is consumed when a transition ends, where it becomes the `Session.RespawnPoint`. |
 | `musicTrigger` | log only | No music runtime wired to it. |
 | `altMusicTrigger` | log only | Same. |
-| `windTrigger` | log only | `Level.Wind` is not modelled, so the pattern is recorded
-  but not applied. |
-| all other 13 kinds | **warn** | `bloomFadeTrigger`, `lightFadeTrigger`,
-  `musicFadeTrigger`, `ambienceParamTrigger`, `checkpointBlockerTrigger`,
-  `creditsTrigger`, `interactTrigger`, `lookoutBlocker`, `minitextboxTrigger`,
-  `noRefillTrigger`, `oshiroTrigger`, `stopBoostTrigger`,
-  `windAttackTrigger`. Data is inert but no longer silent. |
+| `windTrigger` | log only | `Level.Wind` is not modelled, so the pattern is recorded but not applied. |
+| all other 13 kinds | **warn** | `bloomFadeTrigger`, `lightFadeTrigger`, `musicFadeTrigger`, `ambienceParamTrigger`, `checkpointBlockerTrigger`, `creditsTrigger`, `interactTrigger`, `lookoutBlocker`, `minitextboxTrigger`, `noRefillTrigger`, `oshiroTrigger`, `stopBoostTrigger`, `windAttackTrigger`. Data is inert but no longer silent. |
 
 ---
 
@@ -87,15 +71,13 @@ once per kind.
 |---|---|---|
 | Sprite / tile batching | done | `crates/render/src/batch.rs` |
 | Offscreen 320x180 + blit | done | World pixel grid survives any window size |
-| Lighting (holes + bloom) | partial | See `docs/lighting.md` |
-| Bloom | **no** | Vanilla has a full bloom pipeline (`BloomRenderer.cs`); only the
-  lighting glow exists here. |
+| Lighting (holes + bloom) | partial | See `crates/render/src/lighting.rs` |
+| Bloom | **no** | Vanilla has a full bloom pipeline (`BloomRenderer.cs`); only the lighting glow exists here. |
 | Displacement | **no** | `DisplacementRenderer` (water wobble, `SlashFx`) is absent. |
 | Glitch | **no** | `Glitch.Apply` absent. |
 | Color grading | **no** | `ColorGrade` absent. |
 | Water / mirror / glass surfaces | **no** | Their renderers are absent. |
-| Backdrop subtypes | partial | Only `parallax` + snow; the rest warn once |
-  (`docs/player-parity.md` 2). |
+| Backdrop subtypes | partial | Only `parallax` + snow; the rest warn once (`docs/player-parity.md` 2). |
 
 ---
 
@@ -128,7 +110,7 @@ once per kind.
 |---|---|---|
 | Main menu | partial | Start / level select / options / save-and-quit / exit rows on the UI stack (`crates/game/src/ui/main_menu.rs`), in vanilla's button order (`references/Celeste.exe.cs.d/Celeste/OuiMainMenu.cs:40-70`). The title screen is not ported: the main menu opens over a freshly loaded session and owns the keyboard. |
 | Pause menu | partial | Resume, options (screen shake, invincibility) and save-and-quit are wired; retry, restart area and the chapter-specific rows are not (`crates/game/src/ui/pause.rs`). |
-| Save data | partial | Engine-native bincode file at `saves/releste.bin` (`crates/game/src/save.rs`), holding the name, the cumulative death counter, the last map loaded and the Invincible / InvisibleMotion flags. Missing: vanilla's save slots, the strawberry / heart-gem / cassette counters, unlocked areas and the area-stat shape (`references/Celeste.exe.cs.d/Celeste/SaveData.cs`, `UserIO.cs:15-60`). |
+| Save data | partial | Engine-native bincode file at `saves/releste.bin` (`crates/game/src/save.rs`), holding the name, the cumulative death counter, the last map loaded and the Invincible / InvisibleMotion flags. Missing: vanilla's save slots, the strawberry / heart-gem / cassette counters, unlocked areas and the area-stat shape (`references/Celeste.exe.cs.d/Celeste/SaveData.cs:7-30`, `references/Celeste.exe.cs.d/Celeste/UserIO.cs:15-60`). |
 | Level select | partial | Lists the `.map` files under the maps directory (`crates/game/src/ui/level_select.rs`); it is the engine's stand-in for vanilla's chapter select (`OuiChapterSelect` / `OuiChapterPanel`). Missing: the area / mode / checkpoint hierarchy. |
 
 ---
@@ -146,6 +128,7 @@ once per kind.
 | System | Status | Notes |
 |---|---|---|
 | Starting dash count | done | `MapStyle::max_dashes` (`.map` v7) carries the area's `PlayerInventory.Dashes` from conversion (`tools/content-pipeline/src/pipeline.rs`), and the player spawns/refills with it on load and hot reload (`Player::new_with_dashes` / `set_max_dashes`). 0 for 0-Intro, 2 for 7-Summit / 8-Epilogue / 9-Core, 1 elsewhere (`references/Celeste.exe.cs.d/Celeste/AreaData.cs`, `PlayerInventory.cs`); unit-tested for 0 and 2 dashes. Missing: checkpoint overrides (`CheckpointData.Inventory`, e.g. CH6End) and `dreamDash` / `noRefills` flags. |
+
 ---
 
 ## Plugins
@@ -194,12 +177,13 @@ is rules-only and points here.
 | FMOD bank conversion | **no** | `copy_banks` copies the seven `.bank` files verbatim into `resources/<ns>/audio/` (~650 MB). The target is FSB5 -> `samples/*.ogg` + `events.toml` (ROADMAP 7.2, `docs/audio-de-fmod.md`). |
 | Property tests (`kernel`, `reload`) | **no** | `proptest` is a workspace dependency, but no property test exists. AGENTS.md 8.2 still requires them. |
 | Benchmarks | **no** | No `cargo bench` target; the AGENTS.md 8.1 budgets are targets, not measurements. |
+| Tracing spans | **no** | No `tracing::span` / `#[instrument]` in the workspace yet, so the per-stage budgets cannot be read from a run. AGENTS.md 8.1 asks for spans with 1% sampling. |
 | Lua chunk hot reload | **no** | A reload rebuilds the whole room/map context; the Lua chunk is not reloaded separately. |
 | Carry protocol disconnect | **no** | `crates/net-client/src/carry.rs` does not handle a peer leaving mid-carry. |
 | Server heartbeat / timeout | **no** | Liveness is not tracked; the server only polls with `recv_timeout`. |
 | Editor schema panel at scale | unknown | Form descriptions are cacheable; not measured with hundreds of entities (`crates/editor/src/schema_panel.rs`). |
 | MSAA / visual parity | **no** | No MSAA; the missing render passes are listed under Rendering above. |
-| Tooling parity | **no** | CelesteTAS (TAS replay, savestates, overlays), ExtendedVariantMode and desk-madeline are deferred. Prerequisites: a data-driven player and the rebinding UI (AGENTS.md 7.2). The checkouts live only in `references/`. |
+| Tooling parity | **no** | CelesteTAS (TAS replay, savestates, overlays), ExtendedVariantMode and desk-madeline are deferred. Prerequisites: a data-driven player and the rebinding UI (ROADMAP 13.7). The checkouts live only in `references/`. |
 
 ### Last full pipeline run
 
