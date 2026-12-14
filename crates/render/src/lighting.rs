@@ -248,7 +248,7 @@ impl Occluders {
 
     /// Whether the tile containing `point` (world px) is solid.
     ///
-    /// Only used by tests and by [`LightSource::visibility`]-style CPU checks; the shader
+    /// Only used by tests and by `LightSource` visibility-style CPU checks; the shader
     /// does its own lookup against the uploaded grid.
     pub fn is_solid_at(&self, point: Vec2) -> bool {
         if self.is_empty() {

@@ -57,8 +57,9 @@ impl Oob {
 ///   treated as connected (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:306-309`). Only
 ///   `GenerateOverlay` sets it (`references/Celeste.exe.cs.d/Celeste/Autotiler.cs:217-222`).
 ///
-/// [`Behaviour::room`] is `GenerateMap`, [`Behaviour::box`] is `GenerateBox`, and
-/// [`Behaviour::overlay`] is `GenerateOverlay`.
+/// [`Behaviour::room`] (and the [`Behaviour::SOLID_ROOM`] / [`Behaviour::BACKGROUND_ROOM`]
+/// constants) is `GenerateMap`, [`Behaviour::BOX`] is `GenerateBox`, and
+/// [`Behaviour::OVERLAY`] is `GenerateOverlay`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Behaviour {
     /// `EdgesExtend`: read the clamped edge cell instead of treating out-of-grid as empty.

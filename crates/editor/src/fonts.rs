@@ -250,7 +250,7 @@ pub struct FontCandidate {
 ///
 /// `fc-list` is authoritative where available (it also sees fonts linked
 /// through nix profiles that a plain directory walk misses); the directory
-/// walk is the fallback. Results are sorted by [`rank`] and capped so a
+/// walk is the fallback. Results are sorted by `rank` and capped so a
 /// pathological system cannot flood the picker.
 pub fn font_candidates() -> Vec<FontCandidate> {
     let mut files: Vec<PathBuf> = fc_list_fonts().unwrap_or_default();

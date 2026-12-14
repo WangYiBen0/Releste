@@ -793,8 +793,7 @@ impl GpuRenderer {
     /// The texture is `Rgba8Unorm`, never `Rgba8UnormSrgb`: the bytes are sRGB-encoded art and
     /// the shader multiplies them in gamma space the way FNA does (`SPRITE_WGSL`).
     ///
-    /// Straight-alpha payloads are premultiplied here (see
-    /// [`premultiply_if_straight`]): the sprite pipeline blends with
+    /// Straight-alpha payloads are premultiplied here (see `premultiply_if_straight`): the sprite pipeline blends with
     /// `PREMULTIPLIED_ALPHA_BLENDING`, which is what FNA's `BlendState.AlphaBlend` amounts to
     /// once the source is premultiplied. Vanilla's own pages already are, but mod packs ship
     /// PNGs that keep the RGB of fully transparent pixels (`(255,255,255,0)`), and those paint

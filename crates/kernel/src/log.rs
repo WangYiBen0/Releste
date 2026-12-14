@@ -83,7 +83,7 @@ pub fn line(tag: &str, colour: &str, module: &str, message: &str, ansi: bool) ->
     line_with_time(tag, colour, module, message, ansi, None)
 }
 
-/// Like [`line`], with an optional timestamp column in front.
+/// Like [`line()`], with an optional timestamp column in front.
 ///
 /// The timestamp is dimmed so it recedes behind the level tag, and the
 /// continuation indent grows by its width so multi-line messages still align.
@@ -577,7 +577,7 @@ pub fn init_full(no_color: bool, directive: Option<&str>, timestamp: Timestamp) 
 /// Installs the shared subscriber plus the vanilla session log.
 ///
 /// The two sinks have independent filters: the console gets `directive` (in a release build the game
-/// passes the WARN tier) while the file gets [`FileFilter`] (vanilla's Info default). The timestamp column
+/// passes the WARN tier) while the file gets vanilla's `FileFilter` (Info default). The timestamp column
 /// is shared so a line can be matched across the two.
 pub fn init_full_with_file(
     no_color: bool,
