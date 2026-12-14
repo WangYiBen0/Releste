@@ -106,6 +106,8 @@ impl Burst {
     }
 
     /// `Dust.BurstFG` variant.
+    // No caller yet: kept alongside `background` so the two `Dust.Burst` forms stay
+    // symmetric and the vanilla variant is not lost.
     #[allow(dead_code)]
     pub(crate) const fn foreground(position: Vec2, direction: Fx, count: u8) -> Self {
         Self {

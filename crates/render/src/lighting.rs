@@ -333,6 +333,8 @@ impl Lighting {
 /// order and alignment must match `BLIT_WGSL` or the lights land in the wrong slots.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
+// The field meaning is the WGSL slot layout documented on the struct itself; repeating
+// it per field would only duplicate `BLIT_WGSL`.
 #[allow(missing_docs)]
 pub struct LightingUniform {
     pub darkness: [f32; 4],

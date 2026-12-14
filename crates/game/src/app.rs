@@ -1407,6 +1407,7 @@ fn new_event_loop() -> anyhow::Result<EventLoop<()>> {
 /// -- the caller reports the **decision** as a `warn`.
 #[cfg(target_os = "linux")]
 fn library_loadable(soname: &str) -> bool {
+    // SAFETY: `Library::new` only dlopens the SONAME for the check and drops it immediately.
     unsafe { libloading::Library::new(soname) }.is_ok()
 }
 

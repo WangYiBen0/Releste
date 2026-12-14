@@ -289,6 +289,7 @@ impl FmodStudio {
             AudioError::FmodUnusable(format!("failed to load {}: {e}", path.display()))
         })?;
 
+        // SAFETY: `library` outlives the resolved symbols (stored in `FmodStudio`); `resolve` documents that contract.
         let api = unsafe { StudioApi::resolve(&library)? };
 
         // Try each known headerversion in turn.
@@ -296,6 +297,7 @@ impl FmodStudio {
         let mut accepted = None;
         for &version in KNOWN_HEADER_VERSIONS {
             let mut candidate: *mut c_void = std::ptr::null_mut();
+            // SAFETY: `create` is a resolved FMOD symbol; it fills `candidate` with the new system handle.
             let result = unsafe { (api.create)(&mut candidate, version) };
             if result == FMOD_OK && !candidate.is_null() {
                 system = candidate;
@@ -329,6 +331,8 @@ impl FmodStudio {
     /// `max_channels` is the cap on simultaneously playing channels (the engine default is 32).
     pub fn initialize(&mut self, max_channels: c_int) -> Result<(), AudioError> {
         // FMOD_STUDIO_INIT_NORMAL = 0, FMOD_INIT_NORMAL = 0
+        // SAFETY: `self.system` is the live system from `create`; the arguments match
+        // `FMOD_Studio_System_Initialize`.
         let result =
             unsafe { (self.api.initialize)(self.system, max_channels, 0, 0, std::ptr::null_mut()) };
         if result == FMOD_OK {
@@ -367,6 +371,8 @@ impl FmodStudio {
         })?;
 
         let mut bank: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `c_path` is NUL-terminated and outlives the call; `bank` receives the
+        // handle.
         let result =
             unsafe { (self.api.load_bank_file)(self.system, c_path.as_ptr(), 0, &mut bank) };
         if result != FMOD_OK || bank.is_null() {
@@ -400,6 +406,7 @@ impl FmodStudio {
     /// Enumerates the event paths in a bank.
     pub fn event_paths(&self, bank: BankHandle) -> Result<Vec<String>, AudioError> {
         let mut count: c_int = 0;
+        // SAFETY: `bank.0` is a live bank handle owned by `self`; `count` is a valid out-pointer.
         let result = unsafe { (self.api.bank_event_count)(bank.0, &mut count) };
         if result != FMOD_OK || count <= 0 {
             return Ok(Vec::new());
@@ -407,6 +414,7 @@ impl FmodStudio {
 
         let mut descriptions: Vec<*mut c_void> = vec![std::ptr::null_mut(); count as usize];
         let mut got: c_int = 0;
+        // SAFETY: `descriptions` has room for `count` pointers; FMOD writes at most that many.
         let result = unsafe {
             (self.api.bank_event_list)(bank.0, descriptions.as_mut_ptr(), count, &mut got)
         };
@@ -422,6 +430,7 @@ impl FmodStudio {
         for desc in descriptions {
             let mut buf = vec![0 as c_char; 512];
             let mut written: c_int = 0;
+            // SAFETY: `desc` is a live event description and `buf` has room for `buf.len()` bytes.
             let result = unsafe {
                 (self.api.event_path)(desc, buf.as_mut_ptr(), buf.len() as c_int, &mut written)
             };
@@ -457,6 +466,7 @@ impl FmodStudio {
         })?;
 
         let mut desc: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `c_path` is NUL-terminated; `desc` receives the event description handle.
         let result = unsafe { (self.api.get_event)(self.system, c_path.as_ptr(), &mut desc) };
         if result != FMOD_OK || desc.is_null() {
             return Err(AudioError::Play {
@@ -469,6 +479,7 @@ impl FmodStudio {
         }
 
         let mut instance: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `desc` is a live event description; `instance` receives the new instance.
         let result = unsafe { (self.api.event_create_instance)(desc, &mut instance) };
         if result != FMOD_OK || instance.is_null() {
             return Err(AudioError::Play {
@@ -479,10 +490,13 @@ impl FmodStudio {
             });
         }
 
+        // SAFETY: `instance` is the live instance created above.
         let volume_result =
             unsafe { (self.api.event_set_volume)(instance, volume.clamp(0.0, 1.0)) };
+        // SAFETY: `instance` is the live instance created above.
         let pitch_result = unsafe { (self.api.event_set_pitch)(instance, pitch) };
         let start_result = if volume_result == FMOD_OK && pitch_result == FMOD_OK {
+            // SAFETY: `instance` is the live instance created above.
             unsafe { (self.api.event_start)(instance) }
         } else if volume_result != FMOD_OK {
             volume_result
@@ -490,6 +504,7 @@ impl FmodStudio {
             pitch_result
         };
         if start_result != FMOD_OK {
+            // SAFETY: no live handle was stored for `instance`, so releasing it here is the only owner.
             unsafe {
                 (self.api.event_release)(instance);
             }
@@ -523,6 +538,7 @@ impl FmodStudio {
         };
         // FMOD_STUDIO_STOP_ALLOWFADEOUT = 0, FMOD_STUDIO_STOP_IMMEDIATE = 1.
         let mode = if fade { 0 } else { 1 };
+        // SAFETY: `instance` is a live instance borrowed from `self.instances`.
         let result = unsafe { (self.api.event_stop)(instance, mode) };
         if result != FMOD_OK {
             tracing::warn!(handle, result, mode, "failed to stop FMOD event");
@@ -537,6 +553,7 @@ impl FmodStudio {
     /// Requests a fade-out stop for every live event.
     pub fn stop_all_events(&mut self) {
         for (&handle, &instance) in &self.instances {
+            // SAFETY: `instance` is a live instance borrowed from `self.instances`.
             let result = unsafe { (self.api.event_stop)(instance, 0) };
             if result != FMOD_OK {
                 tracing::warn!(handle, result, "failed to stop FMOD event");
@@ -554,6 +571,7 @@ impl FmodStudio {
             return false;
         };
         let mut state = 0;
+        // SAFETY: `instance` is a live instance borrowed from `self.instances`.
         let result = unsafe { (self.api.event_playback_state)(instance, &mut state) };
         if result != FMOD_OK {
             tracing::warn!(handle, result, "failed to query FMOD playback state");
@@ -590,12 +608,14 @@ impl FmodStudio {
     fn set_fmod_bus_volume(&self, path: &str, volume: f32) -> Result<(), AudioError> {
         let c_path = CString::new(path).map_err(|e| AudioError::Init(e.to_string()))?;
         let mut fmod_bus: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `c_path` is NUL-terminated; `fmod_bus` receives the bus handle.
         let get_result = unsafe { (self.api.get_bus)(self.system, c_path.as_ptr(), &mut fmod_bus) };
         if get_result != FMOD_OK || fmod_bus.is_null() {
             return Err(AudioError::Init(format!(
                 "FMOD_Studio_System_GetBus({path}): FMOD_RESULT={get_result}"
             )));
         }
+        // SAFETY: `fmod_bus` is the live bus handle returned above.
         let set_result = unsafe { (self.api.bus_set_volume)(fmod_bus, volume) };
         if set_result != FMOD_OK {
             return Err(AudioError::Init(format!(
@@ -609,12 +629,14 @@ impl FmodStudio {
     fn set_fmod_vca_volume(&self, path: &str, volume: f32) -> Result<(), AudioError> {
         let c_path = CString::new(path).map_err(|e| AudioError::Init(e.to_string()))?;
         let mut fmod_vca: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `c_path` is NUL-terminated; `fmod_vca` receives the VCA handle.
         let get_result = unsafe { (self.api.get_vca)(self.system, c_path.as_ptr(), &mut fmod_vca) };
         if get_result != FMOD_OK || fmod_vca.is_null() {
             return Err(AudioError::Init(format!(
                 "FMOD_Studio_System_GetVCA({path}): FMOD_RESULT={get_result}"
             )));
         }
+        // SAFETY: `fmod_vca` is the live VCA handle returned above.
         let set_result = unsafe { (self.api.vca_set_volume)(fmod_vca, volume) };
         if set_result != FMOD_OK {
             return Err(AudioError::Init(format!(
@@ -630,6 +652,7 @@ impl FmodStudio {
     }
 
     fn release_instance(&self, handle: u64, instance: *mut c_void) {
+        // SAFETY: `instance` is a live instance owned by `self.instances` and released exactly once.
         let result = unsafe { (self.api.event_release)(instance) };
         if result != FMOD_OK {
             tracing::warn!(handle, result, "failed to release FMOD event");
@@ -638,11 +661,13 @@ impl FmodStudio {
 
     /// Called each frame: drives FMOD's internal virtual voice scheduling.
     pub fn update(&mut self) -> Result<(), AudioError> {
+        // SAFETY: `self.system` is the live system handle.
         let result = unsafe { (self.api.update)(self.system) };
 
         let mut finished = Vec::new();
         for (&handle, &instance) in &self.instances {
             let mut state = 0;
+            // SAFETY: `instance` is a live instance borrowed from `self.instances`.
             let state_result = unsafe { (self.api.event_playback_state)(instance, &mut state) };
             if state_result != FMOD_OK {
                 tracing::warn!(handle, result = state_result, "failed to query FMOD event");
@@ -710,6 +735,7 @@ impl Drop for FmodStudio {
     fn drop(&mut self) {
         for (&handle, &instance) in &self.instances {
             // FMOD_STUDIO_STOP_IMMEDIATE = 1.
+            // SAFETY: `instance` is a live instance about to be released below.
             unsafe {
                 (self.api.event_stop)(instance, 1);
             }

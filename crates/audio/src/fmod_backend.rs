@@ -168,6 +168,7 @@ fn probe_generation(library: &Library) -> Option<(FmodGeneration, Vec<&'static s
     ];
 
     for (generation, required, helpers) in CANDIDATES {
+        // SAFETY: `library` was opened above; `get` only reads its symbol table.
         let has_required: bool = unsafe {
             library
                 .get::<Symbol<*const ()>>(format!("{required}\0").as_bytes())
@@ -179,6 +180,7 @@ fn probe_generation(library: &Library) -> Option<(FmodGeneration, Vec<&'static s
 
         let mut symbols = vec![*required];
         for helper in *helpers {
+            // SAFETY: `library` was opened above; `get` only reads its symbol table.
             let present = unsafe {
                 library
                     .get::<Symbol<*const ()>>(format!("{helper}\0").as_bytes())
@@ -494,6 +496,7 @@ mod tests {
 
         // Go straight through Library::new to see whether the error is captured as FmodUnusable.
         // This does not go through FmodBackend::new, avoiding candidate-path pollution.
+        // SAFETY: `Library::new` only dlopens the file; the assertion inspects the Result.
         assert!(unsafe { libloading::Library::new(&fake) }.is_err());
 
         std::fs::remove_file(&fake).ok();

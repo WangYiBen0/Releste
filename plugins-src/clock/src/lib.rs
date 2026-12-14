@@ -98,6 +98,7 @@ unsafe extern "C" fn load(api: *const HostApi) -> i32 {
         return 1;
     }
     API.store(api.cast_mut(), Ordering::Release);
+    // SAFETY: the host sets `API` before `load` and keeps it valid until `unload`.
     unsafe { say(level::INFO, "clock: loaded") };
     0
 }
@@ -105,6 +106,7 @@ unsafe extern "C" fn load(api: *const HostApi) -> i32 {
 /// Once per tick; reports once per second.
 unsafe extern "C" fn tick(frame: u64) -> i32 {
     if frame % TICKS_PER_SECOND == 0 {
+        // SAFETY: `API` was set by `load`; the host calls `tick` between `load` and `unload`.
         unsafe {
             say(
                 level::INFO,
@@ -117,6 +119,7 @@ unsafe extern "C" fn tick(frame: u64) -> i32 {
 
 /// Unload boundary: say goodbye, then forget the api.
 unsafe extern "C" fn unload(_api: *const HostApi) -> i32 {
+    // SAFETY: `API` is still valid when `unload` runs; it is cleared right after.
     unsafe { say(level::INFO, "clock: unloaded") };
     API.store(std::ptr::null_mut(), Ordering::Release);
     0
@@ -137,5 +140,7 @@ unsafe fn say(level: u32, message: &str) {
     let Ok(message) = CString::new(message) else {
         return;
     };
+    // SAFETY: `api` is the host-provided vtable and `message` is NUL-terminated
+    // `CString` that outlives the call.
     unsafe { (api.log)(api.user_data, level, message.as_ptr()) };
 }

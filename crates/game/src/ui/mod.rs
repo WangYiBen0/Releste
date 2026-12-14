@@ -20,6 +20,8 @@ pub mod level_select;
 pub mod main_menu;
 pub mod pause;
 pub mod stack;
+// The module carries vanilla's whole text-menu surface; `level_select`, `main_menu`
+// and `pause` each use a different subset, so some items have no caller yet.
 #[allow(dead_code)]
 pub mod textmenu;
 

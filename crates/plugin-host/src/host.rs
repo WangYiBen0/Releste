@@ -310,9 +310,12 @@ impl PluginHost {
                 HostError::Load(name.clone(), format!("dlopen {}: {e}", path.display()))
             })?;
 
+            // SAFETY: `library` is the dlopen'd plugin; `get` validates the symbol name and
+            // type.
             let sym =
                 unsafe { library.get::<unsafe extern "C" fn() -> *const PluginV1>(ENTRY_SYMBOL) }
                     .map_err(|_| HostError::MissingEntry(name.clone()))?;
+            // SAFETY: the entry symbol was just resolved; the returned pointer is null-checked next.
             let vtable = unsafe { sym() };
             if vtable.is_null() {
                 return Err(HostError::Load(
@@ -347,6 +350,7 @@ impl PluginHost {
             });
 
             let status = match vt.load {
+                // SAFETY: `load` is the plugin's vtable entry; `api` outlives the call and owns the host callbacks.
                 Some(load_fn) => unsafe { load_fn(&*api) },
                 None => 0,
             };
@@ -402,6 +406,7 @@ impl PluginHost {
 
         let vt = loaded.vtable();
         if let Some(unload_fn) = vt.unload {
+            // SAFETY: `unload` is the same plugin's vtable entry; `_api` is alive until `loaded` is dropped.
             let status = unsafe { unload_fn(&*loaded._api) };
             if status != 0 {
                 warn!(
@@ -451,6 +456,7 @@ impl PluginHost {
             let Some(tick_fn) = loaded.vtable().tick else {
                 continue;
             };
+            // SAFETY: `tick` is a vtable entry of a loaded plugin; `frame` is a plain value.
             let status = unsafe { tick_fn(frame) };
             if status != 0 {
                 warn!(
@@ -509,6 +515,7 @@ unsafe extern "C" fn host_log(user_data: *mut c_void, level: u32, message: *cons
     let msg = if message.is_null() {
         "<null message>".to_string()
     } else {
+        // SAFETY: `message` was checked non-null and is NUL-terminated by the plugin ABI.
         unsafe { CStr::from_ptr(message) }
             .to_string_lossy()
             .into_owned()
@@ -532,6 +539,7 @@ unsafe extern "C" fn host_provide_service(user_data: *mut c_void, service: *cons
     if service.is_null() {
         return 0;
     }
+    // SAFETY: `service` was checked non-null and is NUL-terminated by the plugin ABI.
     let service = unsafe { CStr::from_ptr(service) }.to_string_lossy();
     match st.registry.lock() {
         Ok(mut r) => r.provide(service.as_ref(), st.plugin.clone()),
@@ -548,6 +556,7 @@ unsafe extern "C" fn host_revoke_service(user_data: *mut c_void, service: *const
     if service.is_null() {
         return;
     }
+    // SAFETY: `service` was checked non-null and is NUL-terminated by the plugin ABI.
     let service = unsafe { CStr::from_ptr(service) }.to_string_lossy();
     if let Ok(mut r) = st.registry.lock() {
         r.revoke(service.as_ref());
@@ -567,6 +576,7 @@ unsafe extern "C" fn host_register_entity_kind(
     if name.is_null() {
         return 0;
     }
+    // SAFETY: `name` was checked non-null and is NUL-terminated by the plugin ABI.
     let kind_name = unsafe { CStr::from_ptr(name) }
         .to_string_lossy()
         .into_owned();
@@ -576,6 +586,7 @@ unsafe extern "C" fn host_register_entity_kind(
     let schema = if schema.is_null() {
         "{}".to_string()
     } else {
+        // SAFETY: `schema` was checked non-null and is NUL-terminated by the plugin ABI.
         unsafe { CStr::from_ptr(schema) }
             .to_string_lossy()
             .into_owned()
@@ -604,6 +615,7 @@ unsafe extern "C" fn host_entity_kind_id(user_data: *mut c_void, name: *const c_
     if name.is_null() {
         return 0;
     }
+    // SAFETY: `name` was checked non-null and is NUL-terminated by the plugin ABI.
     let kind_name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
     match st.registry.lock() {
         Ok(r) => r

@@ -133,6 +133,8 @@ impl Shake {
     }
 
     /// `Level.Shake(time)`: ambient (non-directional) shake (`references/Celeste.exe.cs.d/Celeste/Level.cs:2616-2622`).
+    // Only the vanilla-behaviour tests drive the ambient variant today; gameplay uses
+    // `shake(time, dir)`. Kept for parity with `Level.Shake`.
     #[allow(dead_code)]
     pub(crate) fn ambient(&mut self, time: Fx) {
         if self.amount == crate::settings::ScreenShake::Off {
