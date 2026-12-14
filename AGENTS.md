@@ -298,13 +298,17 @@ caveats live in `docs/implementation-status.md`; the plan lives in `ROADMAP.md`.
 - A test, hook or CI check is the only proof a rule holds; if none can express
   the rule, say so in the section that states it.
 
-### 10.2 References
+### 10.2 Reference material
 
-- Original Celeste decompiled source (`src.cs`) - **behavioural reference only**,
-  not a structural reference.
-- CelesteNet / MiaoNet protocol design - **networking reference only**; do not
-  adopt their world-sync assumptions.
-- GGPO rollback paper - **not adopted, but worth reading**.
+- Vanilla behaviour is the reference; its structure is not. A ported behaviour
+  records the source it follows in the implementing comment, so the port can be
+  audited (`docs/player-parity.md`).
+- The reference tree stays local and untracked. Its code, assets, strings and
+  screenshots never enter the repository, the build, a commit message or a
+  runtime crate (4.6).
+- Third-party networking designs are informational only. Releste is not
+  compatible with any of them, adopts no rollback or world-sync model (4.4),
+  and a paper or a link is not a dependency.
 
 ---
 
