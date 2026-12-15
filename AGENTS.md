@@ -5,6 +5,9 @@
 Releste is a **from-scratch rewrite** of a 2D precision platformer engine with
 the following objectives:
 
+- **Pixel-level parity in platforming play** - once in normal gameplay (not
+  menus or the editor), the same input and a fixed RNG seed reproduce vanilla
+  Celeste frames at 99% pixel identity.
 - **Hot-reloadable maps as a first-class citizen** - change `.map` files while
   running and they take effect in seconds without restarting the process.
 - **Reuse original Celeste art, audio, and map data** - convert once offline,
