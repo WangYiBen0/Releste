@@ -1,5 +1,7 @@
 # Code style - examples and rationale
 
+Chinese translation: [`code-style.zh.md`](code-style.zh.md).
+
 `AGENTS.md` 5 is the rule list. This file holds the reasoning and the patterns
 that are easy to get wrong.
 
@@ -57,8 +59,10 @@ body: why, not what; reference issues and files
 ## Text and encoding
 
 - Every tracked file is ASCII (`0x00`-`0x7F`). Localisation catalogs under
-  `locales/` and `CONTRIBUTING-i18n.md` are the only exceptions; the `ascii` hook
-  exempts paths matching `*l10n*`, `*i18n*`, `*locale*`, `*.po`, `*.ftl`.
+  `locales/`, `CONTRIBUTING-i18n.md` and the Chinese translations (`*.zh.md`)
+  are the only exceptions; the `ascii` hook exempts paths matching `*l10n*`,
+  `*i18n*`, `*locale*`, `*.po`, `*.ftl`, `*.zh.md`. English remains
+  authoritative when a translation drifts.
 - Use `->` for arrows, `x` for multiplication, `<=` / `>=` for comparisons,
   `...` for ellipses, `-` for em dashes, and `AGENTS.md 5.4` instead of a
   section sign.

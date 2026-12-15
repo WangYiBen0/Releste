@@ -1,5 +1,7 @@
 # Repository layout
 
+Chinese translation: [`repository-layout.zh.md`](repository-layout.zh.md).
+
 This is the annotated tree. `AGENTS.md` 3 keeps the short version and the rules
 that follow from it; this file is the reference.
 
@@ -15,7 +17,7 @@ releste/
   rust-toolchain.toml
   nix/                  # flake modules + lint scripts (pre-commit hooks, toolchain)
   docs/                 # design notes: audio-de-fmod, i18n, player-parity, status
-  locales/<locale>/     # editor UI catalogs; the only non-ASCII files AGENTS.md 5.4 allows
+  locales/<locale>/     # editor UI catalogs; non-ASCII lives here and in *.zh.md (AGENTS.md 5.4)
 
   crates/
     kernel/             # main loop, ServiceRegistry, EventBus, FrameId

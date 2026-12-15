@@ -62,8 +62,9 @@
 
           # -- Repository hygiene ------------------------------
           # Every tracked file is ASCII-only (AGENTS.md 5.4); only
-          # localisation catalogs under locales/ may carry non-ASCII bytes
-          # (the script exempts *l10n* / *i18n* / *locale* / *.po / *.ftl).
+          # localisation catalogs and *.zh.md translations may carry non-ASCII
+          # bytes (the script exempts *l10n* / *i18n* / *locale* / *.po /
+          # *.ftl / *.zh.md).
           ascii = lint "ascii" "";
           trailing-whitespace = lint "whitespace" "";
           end-of-file = lint "eof" "";

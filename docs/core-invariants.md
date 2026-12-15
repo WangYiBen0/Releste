@@ -1,5 +1,7 @@
 # Core invariants - rationale and examples
 
+Chinese translation: [`core-invariants.zh.md`](core-invariants.zh.md).
+
 `AGENTS.md` 4 states the rules in one line each. This file explains why they
 exist and what violating them looks like. When the two disagree, `AGENTS.md`
 wins.
@@ -18,8 +20,9 @@ crate. If a kernel feature needs one, the feature belongs outside the kernel.
 
 A `.map` file declares rooms, tiles, entities, triggers and sync rules. It does
 not declare behaviour. Entities reference an `EntityKindId` that the engine
-registry resolves; Lua in a map may only call the high-level host APIs (`world`,
-`camera`, `audio`).
+registry resolves; Lua in a map may only call the high-level host surface
+(`world`, `camera`, `audio`, and the queueing helpers `spawn`,
+`set_player_state`, `end_cutscene`).
 
 This keeps maps portable across engine versions and makes them safe to hot
 reload: parsing a map can never execute arbitrary logic.

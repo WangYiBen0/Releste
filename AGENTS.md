@@ -1,5 +1,7 @@
 # Releste Project Agent Constraints
 
+Chinese translation: [`AGENTS.zh.md`](AGENTS.zh.md).
+
 ## 1. Project Goals
 
 Releste is a **from-scratch rewrite** of a 2D precision platformer engine with
@@ -178,9 +180,11 @@ Examples and rationale: `docs/code-style.md`.
 ### 5.4 Text and encoding
 
 - Every tracked file is **ASCII** (`0x00`-`0x7F`). Localisation catalogs under
-  `locales/` and `CONTRIBUTING-i18n.md` are exempt (the hook also exempts
-  `*l10n*`, `*i18n*`, `*locale*`, `*.po`, `*.ftl`).
-- Comments, docs and commit messages are English.
+  `locales/`, `CONTRIBUTING-i18n.md` and the Chinese translations (`*.zh.md`)
+  are exempt (the hook also exempts `*l10n*`, `*i18n*`, `*locale*`, `*.po`,
+  `*.ftl`, `*.zh.md`).
+- Comments, docs and commit messages are English; a `*.zh.md` file is a
+  translation of its English original, which stays authoritative.
 - Use `->`, `x`, `<=` / `>=`, `...`, `-`, and `AGENTS.md 5.4` instead of the
   corresponding Unicode glyphs; draw trees with ASCII (`|--`, `` `-- ``, `|`).
 - `nix build .#checks.<system>.pre-commit` runs the ascii, whitespace, eof,

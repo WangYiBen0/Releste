@@ -1,5 +1,7 @@
 # Intentional deviations from vanilla Celeste
 
+Chinese translation: [`intentional-deviations.zh.md`](intentional-deviations.zh.md).
+
 Releste reuses Celeste's assets and map data, and ports behaviour where that is
 the goal. It is **not** a Celeste remake: the engine, the data formats, the
 scripting layer and the networking layer are redesigned. This page lists the

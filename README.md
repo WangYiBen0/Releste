@@ -1,5 +1,7 @@
 # Releste
 
+Chinese: [`README.zh.md`](README.zh.md).
+
 A from-scratch rewrite of a 2D precision platformer engine (Rust).
 
 - **Hot-reloadable maps are a first-class citizen**: edit a `.map` while the game runs, see it take effect within a second, no process restart

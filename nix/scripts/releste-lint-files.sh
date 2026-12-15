@@ -138,10 +138,11 @@ for f in "$@"; do
       ;;
 
     ascii)
-      # Localisation data is the only exception (AGENTS.md 5.4): the editor
-      # catalogs under locales/ and CONTRIBUTING-i18n.md carry the examples.
+      # Localisation data and Chinese translations are the only exceptions
+      # (AGENTS.md 5.4): the editor catalogs under locales/,
+      # CONTRIBUTING-i18n.md and the *.zh.md translations.
       case "$f" in
-        *l10n* | *i18n* | *locale* | *.po | *.ftl) ;;
+        *l10n* | *i18n* | *locale* | *.po | *.ftl | *.zh.md) ;;
         *)
           if [ -n "$(LC_ALL=C tr -d '\0-\177' <"$f" | head -c 1)" ]; then
             note "FAIL non-ASCII byte:$f"
