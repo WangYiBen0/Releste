@@ -1,7 +1,5 @@
 # Releste Project Agent Constraints
 
-Chinese translation: [`AGENTS.zh.md`](AGENTS.zh.md).
-
 ## 1. Project Goals
 
 Releste is a **from-scratch rewrite** of a 2D precision platformer engine with
