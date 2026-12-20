@@ -1,0 +1,18 @@
+[package]
+name = "releste-plugin-pico8-shell"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+description = "PICO-8 virtual console shell presentation data for Releste"
+
+[lib]
+name = "pico8_shell"
+crate-type = ["cdylib"]
+
+# A standalone cdylib workspace: nothing here is compiled into the main binary
+# (AGENTS.md 4.8). No dependencies are needed - the ABI is hand-written.
+[workspace]
+
+[lints.rust]
+warnings = "deny"

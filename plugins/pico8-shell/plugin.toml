@@ -1,0 +1,6 @@
+name = "pico8-shell"
+version = "0.1.0"
+abi = 1
+entry = "pico8-shell.so"
+load = "eager"
+provide = ["pico8-shell"]
