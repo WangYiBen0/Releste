@@ -2538,7 +2538,12 @@ fn merge_room_grid(
             {
                 for d in 1..4 {
                     let gy = oy + tiles.height as i32 - 1 + d;
-                    if gy >= level_size.1 as i32
+                    // The grid is window-local, so a room's bottom edge can land above the
+                    // window origin: `gy` is negative until the growth steps cross into the
+                    // window (the top loop guards `gy < 0` for the same reason). Without
+                    // this guard the cast to `usize` wraps and the `occupied` index panics.
+                    if gy < 0
+                        || gy >= level_size.1 as i32
                         || gx < 0
                         || gx >= level_size.0 as i32
                         || occupied[(gy as usize) * (level_size.0 as usize) + gx as usize]
@@ -4158,6 +4163,39 @@ mod tests {
         assert!(entity_layer("flutterbird") > entity_layer("lamp"));
         // An entity with no depth keeps Entity.Depth = 0.
         assert_eq!(entity_layer("someUnknownKind"), Layer::Entities.value());
+    }
+
+    /// Rooms whose edges lie outside the materialised window must be clipped, not panic.
+    ///
+    /// Regression: 1-ForsakenCity `lvl_1` (the spawn room, x=0..320, y=0..184 px) starts
+    /// below the window's origin once the camera margin is subtracted, so the bottom-edge
+    /// growth loop computed a negative `gy`; casting it to `usize` wrapped and panicked at
+    /// `occupied[(gy as usize) * level_size.0 + gx]`.
+    #[test]
+    fn tile_window_clips_rooms_at_the_top_of_the_grid() {
+        let mut session = seam_session();
+        let mut lvl = Room {
+            name: "lvl_1".into(),
+            bounds: RectDef {
+                x: 0.0,
+                y: 0.0,
+                w: 320.0,
+                h: 184.0,
+            },
+            tiles: Tileset::new("Test", 40, 23),
+            bg: Tileset::new("Test", 40, 23),
+            ..Default::default()
+        };
+        // A solid bottom row is what enters the bottom-edge growth loop.
+        for tx in 0..40 {
+            lvl.tiles.set(tx, 22, 1);
+        }
+        session.doc.rooms = vec![lvl];
+        let size = |_id: u32| Some((8u32, 8u32));
+        // Camera around the spawn room's centre with a margin large enough to push the
+        // window top above the room's bottom edge.
+        let window = TileWindow::around_camera((160.0, 92.0), 1.0, 24);
+        let _ = tile_draws_in_window(&session, &size, 0, window);
     }
 
     /// A 4x4 room with a solid row on row 1.
