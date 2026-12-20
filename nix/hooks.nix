@@ -50,15 +50,18 @@
           # commit is rejected.
           #
           # AGENTS.md and the distribution licence forbid:
-          #   - references/  vanilla Celeste executables / DLLs / decompiled source
+          #   - most of references/  vanilla Celeste executables / DLLs /
+          #     decompiled source (only README.md, *.png screenshots, and
+          #     declared submodule links are allowed)
           #   - assets/      art, audio and maps derived from vanilla assets
           #   - any shared library (libfmod.so and friends are user-provided)
           #   - engine-native binary formats such as .map
           restricted-content = lint "restricted" "";
 
-          # Backstop: no single file may exceed 512 KiB.
-          # The largest tracked file today is Cargo.lock (~113 KiB).
-          added-large-files = lint "large" "--maxkb=512";
+          # Backstop: no single file may exceed 4 MiB.
+          # The largest tracked files are the references/*.png screenshots
+          # (under 2 MiB each); Cargo.lock is ~113 KiB.
+          added-large-files = lint "large" "--maxkb=4096";
 
           # -- Repository hygiene ------------------------------
           # Every tracked file is ASCII-only (AGENTS.md 5.4); only

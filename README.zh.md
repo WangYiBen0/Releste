@@ -218,7 +218,7 @@ references/Celeste.exe.cs.d/Celeste/Settings.cs:288）。一个动作可以绑�
 由于分发许可限制，以下内容**不提交**（由 `.gitignore` 被动忽略，并由
 pre-commit 的 `restricted-content` 钩子主动拦截）：
 
-- `references/`（约 13 GB）：原版 Celeste 可执行文件 / DLL / 反编译源码
+- `references/` 的大部分（约 13 GB）：原版 Celeste 可执行文件 / DLL / 反编译源码（仅跟踪 `references/README.md`、`references/*.png` 截图和子模块链接）
 - `assets/`、`assets-src/`、`resources/`、`maps/Gameplay/`：派生自原版素材的
   美术 / 音频 / 地图
 - `libfmod.so` 及其他共享库：FMOD 是专有的，请自行提供

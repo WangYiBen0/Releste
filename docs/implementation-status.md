@@ -71,6 +71,7 @@ once per kind.
 |---|---|---|
 | Sprite / tile batching | done | `crates/render/src/batch.rs` |
 | Offscreen 320x180 + blit | done | World pixel grid survives any window size |
+| Level-wide tile grid | partial | The merged grid, autotile result, tile draws and light occluders are bounded to a camera-sized window (`crates/game/src/session.rs`, `crates/game/src/service.rs`), matching the vanilla camera clip (`references/Celeste.exe.cs.d/Monocle/TileGrid.cs:140-171`). Long levels such as Farewell no longer allocate the whole `18433x2440` grid or overflow the sprite batch. Variant hashes are pinned to world tile coordinates (`generate_with_behavior_at`), so a tile keeps its texture as the camera window slides. Room containment still uses wrapped `Fx` coordinates, so gameplay in rooms past x=32767px is a separate known gap. |
 | Lighting (holes + bloom) | partial | See `crates/render/src/lighting.rs` |
 | Bloom | **no** | Vanilla has a full bloom pipeline (`BloomRenderer.cs`); only the lighting glow exists here. |
 | Displacement | **no** | `DisplacementRenderer` (water wobble, `SlashFx`) is absent. |
@@ -148,6 +149,15 @@ only calls `PluginHost::tick` and counts what is loaded (`crates/game/src/servic
 | `tick(frame)` | yes | Called from `GameService::update`. |
 | `unload` + fiber/scope preemption | host-supported | No gameplay consumer observes an epoch change yet. |
 | Entity schemas, editor panels, render hooks, audio hooks | **no** | No ABI exists; a plugin cannot draw, mix, or read input. |
+
+The `plugins-src/pico8-shell/` cdylib is loaded eagerly and publishes a `pico8-shell`
+service holding the PICO-8 shell presentation data: 128x128 framebuffer, 16-colour
+palette, sprite/tilemap/font layout, boot frame markers and the unlocked-splash
+timing, each cited to `references/Celeste.exe.cs.d/Celeste/Pico8/Emulator.cs`,
+`.../UnlockedPico8Message.cs` and `.../PicoConsole.cs`. **Not consumed yet:** no
+game code resolves the service; the render/input ABI does not exist, so the actual
+draw calls and the Celeste Classic logic port are separate tasks. The `pico`
+console command is still the stub at `crates/game/src/console.rs:1451`.
 
 ### What is hardwired instead
 

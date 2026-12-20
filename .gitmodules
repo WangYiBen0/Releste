@@ -1,0 +1,33 @@
+[submodule "references/Celeste.exe.cs.d"]
+	path = references/Celeste.exe.cs.d
+	url = git@github.com:WangYiBen0/Celeste.exe.cs.d.git
+[submodule "references/CelesteRanked.cs.d"]
+	path = references/CelesteRanked.cs.d
+	url = git@github.com:WangYiBen0/CelesteRanked.cs.d
+[submodule "references/celeste_rs"]
+	path = references/celeste_rs
+	url = git@github.com:maddymakesgames/celeste_rs.git
+[submodule "references/CelesteTAS-EverestInterop"]
+	path = references/CelesteTAS-EverestInterop
+	url = git@github.com:EverestAPI/CelesteTAS-EverestInterop.git
+[submodule "references/desk-madeline"]
+	path = references/desk-madeline
+	url = git@github.com:solstice23/desk-madeline.git
+[submodule "references/Everest"]
+	path = references/Everest
+	url = git@github.com:EverestAPI/Everest.git
+[submodule "references/ExtendedVariantMode"]
+	path = references/ExtendedVariantMode
+	url = git@github.com:maddie480/ExtendedVariantMode.git
+[submodule "references/Foxeline"]
+	path = references/Foxeline
+	url = https://github.com/PurredCoffee/Foxeline.git
+[submodule "references/Hyperline"]
+	path = references/Hyperline
+	url = https://github.com/ladyfey22/Hyperline.git
+[submodule "references/MiaoNet"]
+	path = references/MiaoNet
+	url = git@github.com:CelesteCNCoders/MiaoNet.git
+[submodule "references/SkinModHelper"]
+	path = references/SkinModHelper
+	url = https://github.com/bigkahuna443/SkinModHelper.git

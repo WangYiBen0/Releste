@@ -55,7 +55,8 @@ releste/
   # ---- 构建输入（gitignored） ---------------------------------------
   assets-src/           # 原版 Celeste 素材（用户提供）
   assets/               # 转换后的输出（gitignored；见 README）
-  references/           # 原版 Celeste 二进制/反编译源码（约 13 GB，不提交）
+  references/           # 本地原版参考内容（除 README.md、*.png 截图和子模块链接外
+                        #   均被 gitignore）
 ```
 
 ## 由目录树推出的规则

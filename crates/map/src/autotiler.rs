@@ -185,7 +185,24 @@ pub fn generate_with_behavior(
     behaviour: Behaviour,
     level_bounds: &[(i32, i32, i32, i32)],
 ) -> Vec<(u32, u32)> {
-    generate_impl(tiles, defs, behaviour, level_bounds, None)
+    generate_impl(tiles, defs, behaviour, level_bounds, (0, 0), None)
+}
+
+/// Generate with variant hashes pinned to world coordinates.
+///
+/// `origin` is the world-space tile coordinate of `(tx, ty) == (0, 0)`. Streaming callers
+/// build a grid window around the camera; without this offset the same world tile would
+/// hash differently as the window moves, changing its texture under the player's feet.
+/// Vanilla uses `Calc.Random` seeded by the level, not grid-local state; this hash keeps
+/// deterministic variants (AGENTS.md 4.3) while matching that stability.
+pub fn generate_with_behavior_at(
+    tiles: &Tileset,
+    defs: &TilesetsDoc,
+    behaviour: Behaviour,
+    level_bounds: &[(i32, i32, i32, i32)],
+    origin: (i32, i32),
+) -> Vec<(u32, u32)> {
+    generate_impl(tiles, defs, behaviour, level_bounds, origin, None)
 }
 
 /// Generate base tiles and animated overlays for a room tile grid.
@@ -204,7 +221,14 @@ pub fn generate_with_overlays_behavior(
     level_bounds: &[(i32, i32, i32, i32)],
 ) -> GeneratedTiles {
     let mut overlays = Vec::new();
-    let coords = generate_impl(tiles, defs, behaviour, level_bounds, Some(&mut overlays));
+    let coords = generate_impl(
+        tiles,
+        defs,
+        behaviour,
+        level_bounds,
+        (0, 0),
+        Some(&mut overlays),
+    );
     GeneratedTiles { coords, overlays }
 }
 
@@ -213,6 +237,7 @@ fn generate_impl(
     defs: &TilesetsDoc,
     behaviour: Behaviour,
     level_bounds: &[(i32, i32, i32, i32)],
+    origin: (i32, i32),
     mut overlays: Option<&mut Vec<TileOverlay>>,
 ) -> Vec<(u32, u32)> {
     let mut out = vec![(0u32, 0u32); (tiles.width as usize) * (tiles.height as usize)];
@@ -229,13 +254,27 @@ fn generate_impl(
             };
 
             let adjacency = adjacency(tiles, tx, ty, def, behaviour, level_bounds);
-            let picked = pick(def, adjacency, tiles, tx, ty, behaviour, level_bounds);
+            let picked = pick(
+                def,
+                adjacency,
+                tiles,
+                tx,
+                ty,
+                origin,
+                behaviour,
+                level_bounds,
+            );
             out[(ty as usize) * (tiles.width as usize) + (tx as usize)] = picked.coord;
             if let Some(overlays) = overlays.as_mut()
                 && picked.coord != NO_TILE
                 && !picked.sprites.is_empty()
             {
-                let index = overlay_index(tx, ty, &def.path, picked.sprites.len());
+                let index = overlay_index(
+                    origin.0.saturating_add(tx as i32),
+                    origin.1.saturating_add(ty as i32),
+                    &def.path,
+                    picked.sprites.len(),
+                );
                 overlays.push(TileOverlay {
                     x: tx,
                     y: ty,
@@ -351,6 +390,7 @@ fn pick<'a>(
     tiles: &Tileset,
     tx: u32,
     ty: u32,
+    origin: (i32, i32),
     behaviour: Behaviour,
     level_bounds: &[(i32, i32, i32, i32)],
 ) -> PickedTile<'a> {
@@ -402,7 +442,12 @@ fn pick<'a>(
         };
     }
     // Position hash picks the variant: deterministic, no jump after hot reload.
-    let index = variant_index(tx, ty, &def.path, candidates.len());
+    let index = variant_index(
+        origin.0.saturating_add(tx as i32),
+        origin.1.saturating_add(ty as i32),
+        &def.path,
+        candidates.len(),
+    );
     PickedTile {
         coord: candidates[index],
         sprites,
@@ -410,22 +455,22 @@ fn pick<'a>(
 }
 
 /// Deterministic variant index.
-fn variant_index(tx: u32, ty: u32, path: &str, len: usize) -> usize {
+fn variant_index(tx: i32, ty: i32, path: &str, len: usize) -> usize {
     hash_index(tx, ty, path, &[], len)
 }
 
 /// Keep overlay choice independent from the base texture choice while remaining stable.
-fn overlay_index(tx: u32, ty: u32, path: &str, len: usize) -> usize {
+fn overlay_index(tx: i32, ty: i32, path: &str, len: usize) -> usize {
     hash_index(tx, ty, path, b"animated-overlay", len)
 }
 
-fn hash_index(tx: u32, ty: u32, path: &str, domain: &[u8], len: usize) -> usize {
+fn hash_index(tx: i32, ty: i32, path: &str, domain: &[u8], len: usize) -> usize {
     // FNV-1a: spread enough, and cheap enough.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in tx
+    for byte in (tx as u32)
         .to_le_bytes()
         .iter()
-        .chain(ty.to_le_bytes().iter())
+        .chain((ty as u32).to_le_bytes().iter())
         .chain(domain.iter())
         .chain(path.as_bytes().iter())
     {
@@ -614,6 +659,68 @@ mod tests {
         let a = generate(&tiles, &defs());
         let b = generate(&tiles, &defs());
         assert_eq!(a, b, "the same grid always picks the same variants");
+    }
+
+    /// Streaming callers crop the level grid around the camera. A tile's texture must be
+    /// tied to its world position, not its position inside the current crop: otherwise the
+    /// art flickers as the window slides. `generate_with_behavior_at` offsets the hash by
+    /// the crop origin, so the same world tile keeps its variant across different crops.
+    #[test]
+    fn world_origin_keeps_variants_stable_across_window_shifts() {
+        let mut doc = defs();
+        // Several center variants so the hash has room to differ between positions.
+        doc.tilesets.get_mut("3").unwrap().center = vec![
+            (0, 2),
+            (1, 2),
+            (2, 2),
+            (3, 2),
+            (4, 2),
+            (5, 2),
+            (6, 2),
+            (7, 2),
+        ];
+
+        // A world strip 20 tiles wide, two rows tall.
+        let width = 20u32;
+        let mut world = Tileset::new("Gameplay", width, 2);
+        for y in 0..2 {
+            for x in 0..width {
+                world.set(x, y, 3);
+            }
+        }
+
+        // Crop [3..9) and [5..11) of the same strip: world tile 7 lands at local 4 in
+        // the first crop and local 2 in the second. With origin=0 the hash differs;
+        // with the world origin supplied it must agree.
+        let origin_a = 3i32;
+        let origin_b = 5i32;
+        let crop_w = 6u32;
+        let mut grid_a = Tileset::new("Gameplay", crop_w, 2);
+        let mut grid_b = Tileset::new("Gameplay", crop_w, 2);
+        for y in 0..2 {
+            for x in 0..crop_w {
+                grid_a.set(x, y, world.get(x + origin_a as u32, y).unwrap());
+                grid_b.set(x, y, world.get(x + origin_b as u32, y).unwrap());
+            }
+        }
+
+        let coords_a =
+            generate_with_behavior_at(&grid_a, &doc, Behaviour::SOLID_ROOM, &[], (origin_a, 0));
+        let coords_b =
+            generate_with_behavior_at(&grid_b, &doc, Behaviour::SOLID_ROOM, &[], (origin_b, 0));
+        for y in 0..2usize {
+            for local_a in 0..crop_w as usize {
+                let world_x = origin_a as usize + local_a;
+                if world_x >= origin_b as usize && world_x < origin_b as usize + crop_w as usize {
+                    let local_b = world_x - origin_b as usize;
+                    assert_eq!(
+                        coords_a[y * crop_w as usize + local_a],
+                        coords_b[y * crop_w as usize + local_b],
+                        "world tile ({world_x},{y}) changed art when the window shifted"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

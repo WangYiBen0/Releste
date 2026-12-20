@@ -24,6 +24,120 @@ pub(crate) type SpriteUv = ((f32, f32), (f32, f32));
 /// World pixels per tile (320 / 40 = 8px for `lvl_-1`).
 const TILE: f32 = sprites::TILE_PX as f32;
 
+/// Half-extent of the vanilla 320x180 game frame, in world pixels.
+const VIEW_HALF_W_PX: f32 = 160.0;
+const VIEW_HALF_H_PX: f32 = 90.0;
+
+/// A window of the level-wide tile grid, in **level tile coordinates**
+/// (`x1` / `y1` are exclusive). The grid, autotile result and emitted draws are
+/// all bounded by this rectangle.
+///
+/// Vanilla keeps one level-wide `VirtualMap` but clips the resulting tile grid
+/// to the camera (`references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:96-128,268-271`,
+/// `references/Celeste.exe.cs.d/Monocle/TileGrid.cs:140-171`). Building all
+/// `18433 x 2440` cells of Farewell up front instead costs hundreds of MB and
+/// several seconds per rebuild; keeping the same seams while materialising only
+/// the cells around the camera is the engine-side equivalent of that clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TileWindow {
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
+}
+
+impl TileWindow {
+    /// Construct from an inclusive lower corner and an exclusive upper corner.
+    pub fn new(x0: i32, y0: i32, x1: i32, y1: i32) -> Self {
+        Self {
+            x0,
+            y0,
+            x1: x1.max(x0),
+            y1: y1.max(y0),
+        }
+    }
+
+    /// The full window covering every room of a document, in level tile coordinates.
+    ///
+    /// This is the headless path: `render_room_png` needs the whole level to
+    /// build a room PNG (there is no camera to clip to). Only the interactive
+    /// render path uses [`Self::around_camera`].
+    pub fn for_doc(doc: &releste_map::MapDocument) -> Self {
+        let mut window = Self::new(i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for room in &doc.rooms {
+            let x0 = (room.bounds.x / TILE).round() as i32;
+            let y0 = (room.bounds.y / TILE).round() as i32;
+            window.x0 = window.x0.min(x0);
+            window.y0 = window.y0.min(y0);
+            window.x1 = window.x1.max(x0 + (room.bounds.w / TILE).round() as i32);
+            window.y1 = window.y1.max(y0 + (room.bounds.h / TILE).round() as i32);
+        }
+        if window.x0 > window.x1 || window.y0 > window.y1 {
+            return Self::new(0, 0, 0, 0);
+        }
+        window
+    }
+
+    /// Whether a single level tile cell lies in the window.
+    pub fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.x0 && y >= self.y0 && x < self.x1 && y < self.y1
+    }
+
+    /// Whether `other` is fully covered by this window.
+    pub fn contains_window(self, other: Self) -> bool {
+        self.x0 <= other.x0 && self.y0 <= other.y0 && self.x1 >= other.x1 && self.y1 >= other.y1
+    }
+
+    /// Whether the two rectangles share at least one tile cell.
+    pub fn overlaps(self, other: Self) -> bool {
+        self.x0 < other.x1 && other.x0 < self.x1 && self.y0 < other.y1 && other.y0 < self.y1
+    }
+
+    /// The smallest rectangle covering both windows.
+    pub fn union(self, other: Self) -> Self {
+        Self::new(
+            self.x0.min(other.x0),
+            self.y0.min(other.y0),
+            self.x1.max(other.x1),
+            self.y1.max(other.y1),
+        )
+    }
+
+    /// Shrink the window by `margin` tiles on every side (never past its centre).
+    ///
+    /// The caller uses the outer window for merging/autotiling (where a few
+    /// surrounding tiles are needed for seam continuity) and this inner window
+    /// for the emitted draws, so off-screen margin cells never reach the batch.
+    pub fn inner(self, margin: i32) -> Self {
+        let margin = margin.max(0);
+        let x0 = (self.x0 + margin).min((self.x0 + self.x1) / 2);
+        let y0 = (self.y0 + margin).min((self.y0 + self.y1) / 2);
+        let x1 = (self.x1 - margin).max(x0);
+        let y1 = (self.y1 - margin).max(y0);
+        Self::new(x0, y0, x1, y1)
+    }
+
+    /// Window large enough to cover the camera viewport at any zoom, plus a
+    /// margin in tiles. `center` is the viewport centre in world pixels and
+    /// `zoom` follows [`releste_render::Camera::with_zoom`] (clamped to 0.1..10).
+    ///
+    /// Only the render boundary converts to `f32` (AGENTS.md 5.1): level tile
+    /// coordinates can exceed the `Fx` integer range on long maps.
+    pub fn around_camera(center: (f32, f32), zoom: f32, margin: i32) -> Self {
+        let zoom = zoom.clamp(0.1, 10.0);
+        let half_x = (VIEW_HALF_W_PX / zoom / TILE).ceil() as i32 + margin;
+        let half_y = (VIEW_HALF_H_PX / zoom / TILE).ceil() as i32 + margin;
+        let cx = (center.0 / TILE).floor() as i32;
+        let cy = (center.1 / TILE).floor() as i32;
+        Self::new(
+            cx.saturating_sub(half_x),
+            cy.saturating_sub(half_y),
+            cx.saturating_add(half_x),
+            cy.saturating_add(half_y),
+        )
+    }
+}
+
 /// Draw layer for `introCrusher`: vanilla `Depth = -10501`
 /// (`references/Celeste.exe.cs.d/Celeste/IntroCrusher.cs:25`), the front-most world layer after
 /// `ParticlesFG`. See [`Layer::IntroCrusher`].
@@ -1181,7 +1295,7 @@ impl Session {
     }
 
     /// Test constructor: skips disk I/O and assembles directly from the document
-    /// (AGENTS.md 9, "tests must build their own data"). The atlas is an empty shell;
+    /// (AGENTS.md 8.2, "tests must build their own data"). The atlas is an empty shell;
     /// unit tests never reach texture upload.
     #[cfg(test)]
     pub(crate) fn from_doc(doc: MapDocument, atlas_name: &str) -> Self {
@@ -1251,17 +1365,21 @@ impl Session {
         room.tiles.get(tx, ty).unwrap_or(0) != 0
     }
 
-    /// Draw the tiles + entities of the **current room** (excluding the player, who is
-    /// drawn separately each frame).
-    ///
-    /// Vanilla draws only one room at a time: in a continuous multi-room world, drawing
-    /// neighboring rooms too produces artifacts at the seams where the side walls of
-    /// both rooms touch (floating door frames, hanging snow eaves). The caller is
-    /// responsible for switching `room_index` and rebuilding when the room changes.
+    /// Draw the tiles + entities of the **current room** (excluding the
+    /// player), restricted to `view`: only tile cells inside it
+    /// are emitted, and the level-wide grid is materialised only around it.
     ///
     /// The GPU is needed because `.atlas` does not store texture dimensions, so
-    /// normalized UVs can only come from an uploaded texture.
-    pub fn build_static(&mut self, gpu: &GpuRenderer, room_index: usize) -> Vec<SpriteDraw> {
+    /// normalized UVs can only come from an uploaded texture. Vanilla draws one
+    /// room at a time and clips its level-wide grid to the camera
+    /// (references/Celeste.exe.cs.d/Monocle/TileGrid.cs:140-171); this is the
+    /// equivalent bounded batch for the interactive path.
+    pub fn build_static(
+        &mut self,
+        gpu: &GpuRenderer,
+        room_index: usize,
+        view: TileWindow,
+    ) -> Vec<SpriteDraw> {
         let mut out = Vec::new();
         let room = &self.doc.rooms[room_index];
         // Decoration layers, in vanilla depth order (`EntityList.CompareDepth` draws the
@@ -1287,7 +1405,7 @@ impl Session {
         );
         // The tile layers come from the map-wide autotiler (see `tile_draws`); the
         // GPU-backed texture-size closure is handed straight through.
-        out.extend(tile_draws(self, &tex_size, room_index));
+        out.extend(tile_draws_in_window(self, &tex_size, room_index, view));
         self.push_entities(&mut out, room, gpu);
         push_scenery(
             &mut out,
@@ -1539,7 +1657,13 @@ impl Session {
     /// `LightOcclude` component but does hold the same solid data, so the grid itself is
     /// handed to the renderer as the occluder -- the equivalence is documented on
     /// [`releste_render::lighting::Occluders`].
-    pub fn occluders(&self) -> releste_render::lighting::Occluders {
+    /// Occluder grid clipped to `view` (absolute level tile coordinates).
+    ///
+    /// The GPU uploads one `u32` per cell, so a whole-level grid would be
+    /// hundreds of MB on large maps. Vanilla scans only the cells around each
+    /// light (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:331-394`);
+    /// the camera window is the equivalent bounded region here.
+    pub fn occluders(&self, view: TileWindow) -> releste_render::lighting::Occluders {
         let tile = sprites::TILE_PX as f32;
         let room_tiles = |r: &Room| {
             (
@@ -1549,18 +1673,7 @@ impl Session {
                 (r.bounds.h / tile).round() as i32,
             )
         };
-        let mut bounds = self.doc.rooms.iter().map(room_tiles);
-        let Some(first) = bounds.next() else {
-            return releste_render::lighting::Occluders::default();
-        };
-        let (mut min_x, mut min_y, mut max_x, mut max_y) =
-            (first.0, first.1, first.0 + first.2, first.1 + first.3);
-        for (x, y, w, h) in bounds {
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x + w);
-            max_y = max_y.max(y + h);
-        }
+        let (min_x, min_y, max_x, max_y) = (view.x0, view.y0, view.x1, view.y1);
         let (width, height) = ((max_x - min_x).max(1) as u32, (max_y - min_y).max(1) as u32);
         let mut tiles = vec![0u8; (width as usize) * (height as usize)];
         for room in &self.doc.rooms {
@@ -2329,16 +2442,24 @@ struct TileDrawCtx<'a> {
     /// references/Celeste.exe.cs.d/Celeste/SolidTiles.cs:23-45); visually every cell covered by a
     /// non-empty scenery entry must skip its base tile draw.
     covered_by: Option<&'a releste_map::Tileset>,
-    /// Vanilla `Autotiler.Behaviour` for this grid (`SolidTiles` and `BackgroundTiles` pass
-    /// different `paddingIgnoreOutOfLevel` values).
-    behaviour: releste_map::autotiler::Behaviour,
-    /// Vanilla `Autotiler.LevelBounds`: every room, in tile units.
-    level_bounds: &'a [(i32, i32, i32, i32)],
     /// This room's tile offset inside the map-sized grid.
     level_origin: (i32, i32),
     /// The whole level's tiles pasted into one grid (the vanilla `LevelLoader`
     /// `VirtualMap`). Every room contributes, so a wall can continue across a seam.
     merged: &'a releste_map::Tileset,
+    /// The autotiler result for the **whole level**, computed once per layer.
+    ///
+    /// Vanilla autotiles the level once (`LevelLoader` builds one `VirtualMap` and
+    /// calls `GenerateMap` a single time,
+    /// `references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:280-293`), so the result is
+    /// shared by every room of the map. Running the autotiler per room instead cost
+    /// `rooms x level cells` work on every room change, which is what made the big
+    /// areas stall while loading.
+    coords: &'a [(u32, u32)],
+    /// The visible range of the level grid (exclusive upper bound). When set,
+    /// only cells inside this window are emitted; `None` is the headless
+    /// whole-level path used by `render_room_png`.
+    draw_window: Option<TileWindow>,
 }
 
 /// Paste one room's tile grid into a map-sized grid at `origin`.
@@ -2402,7 +2523,11 @@ fn merge_room_grid(
             {
                 for d in 1..4 {
                     let gy = oy - d;
-                    if gy < 0 || occupied[(gy as usize) * (level_size.0 as usize) + gx as usize] {
+                    if gy < 0
+                        || gx < 0
+                        || gx >= level_size.0 as i32
+                        || occupied[(gy as usize) * (level_size.0 as usize) + gx as usize]
+                    {
                         break;
                     }
                     set(&mut merged, &mut occupied, gx, gy, top);
@@ -2414,6 +2539,8 @@ fn merge_room_grid(
                 for d in 1..4 {
                     let gy = oy + tiles.height as i32 - 1 + d;
                     if gy >= level_size.1 as i32
+                        || gx < 0
+                        || gx >= level_size.0 as i32
                         || occupied[(gy as usize) * (level_size.0 as usize) + gx as usize]
                     {
                         break;
@@ -2463,6 +2590,26 @@ pub(crate) fn tile_draws(
     tex_size: &dyn Fn(u32) -> Option<(u32, u32)>,
     room_index: usize,
 ) -> Vec<SpriteDraw> {
+    tile_draws_in_window(
+        session,
+        tex_size,
+        room_index,
+        TileWindow::for_doc(&session.doc),
+    )
+}
+
+/// The same as [`tile_draws`], but materialise only the part of the level
+/// grid overlapping `window` (plus a margin for seam continuity).
+///
+/// `window` is in **absolute level tile coordinates**, where room `bounds`
+/// are the world position in pixels. This keeps the level math in `i32`:
+/// long levels exceed the `Fx` integer range (AGENTS.md 5.1).
+pub(crate) fn tile_draws_in_window(
+    session: &Session,
+    tex_size: &dyn Fn(u32) -> Option<(u32, u32)>,
+    room_index: usize,
+    view: TileWindow,
+) -> Vec<SpriteDraw> {
     let room = &session.doc.rooms[room_index];
     let mut out = Vec::new();
     // Vanilla `Autotiler.LevelBounds` holds one rectangle per level, in tile units
@@ -2479,16 +2626,46 @@ pub(crate) fn tile_draws(
     };
     let level_bounds: Vec<(i32, i32, i32, i32)> =
         session.doc.rooms.iter().map(room_tiles).collect();
-    let (min_x, min_y) = level_bounds
-        .iter()
-        .fold((0i32, 0i32), |acc, b| (acc.0.min(b.0), acc.1.min(b.1)));
-    let (max_x, max_y) = level_bounds.iter().fold((0i32, 0i32), |acc, b| {
-        (acc.0.max(b.0 + b.2), acc.1.max(b.1 + b.3))
-    });
+    // Clip the materialised grid to the visible window, with a margin wide
+    // enough for the autotiler's 2-away padding probe and the 3-tile edge
+    // growth in `merge_room_grid`.
+    const MARGIN: i32 = 6;
+    let view = TileWindow::new(
+        view.x0.saturating_sub(MARGIN),
+        view.y0.saturating_sub(MARGIN),
+        view.x1.saturating_add(MARGIN),
+        view.y1.saturating_add(MARGIN),
+    );
+    // `inner` returns global tile coordinates; every cell index in this
+    // function is window-local (cell 0 = global `min_x`/`min_y`). Shift the
+    // drawable window into the same local space before comparing against
+    // `gx`/`gy` or `other_win`.
+    let inner = view.inner(MARGIN);
+    let draw_window = TileWindow::new(
+        inner.x0 - view.x0,
+        inner.y0 - view.y0,
+        inner.x1 - view.x0,
+        inner.y1 - view.y0,
+    );
+    let (min_x, min_y) = (view.x0, view.y0);
+    let (max_x, max_y) = (view.x1, view.y1);
     let level_size = ((max_x - min_x).max(1) as u32, (max_y - min_y).max(1) as u32);
     let level_bounds: Vec<(i32, i32, i32, i32)> = level_bounds
         .iter()
-        .map(|b| (b.0 - min_x, b.1 - min_y, b.2, b.3))
+        .filter_map(|&(x, y, w, h)| {
+            let room_win = TileWindow::new(x, y, x + w, y + h);
+            if !room_win.overlaps(view) {
+                return None;
+            }
+            // Clip the room's autotile "level bounds" rectangle to the
+            // materialised grid, so `same_level` still recognises it.
+            Some((
+                x.max(min_x) - min_x,
+                y.max(min_y) - min_y,
+                (x + w).min(max_x) - x.max(min_x),
+                (y + h).min(max_y) - y.max(min_y),
+            ))
+        })
         .collect();
     // Vanilla autotiles the whole level once, so the grid handed to the autotiler must
     // contain **every** room's cells -- not just the one being drawn. Pasting only the
@@ -2509,6 +2686,26 @@ pub(crate) fn tile_draws(
         level_size,
         &room.bg.atlas,
     );
+    // Vanilla autotiles the level **once** (`LevelLoader` builds one `VirtualMap` and
+    // calls `GenerateMap` a single time,
+    // `references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:280-293`), so the two layer results
+    // are computed here, not per room. Re-running the autotiler for every room cost
+    // `rooms x level cells` per room change, which is what made the large areas stall
+    // while loading.
+    let solid_coords = releste_map::autotiler::generate_with_behavior_at(
+        &solid_grid,
+        &session.tilesets,
+        releste_map::autotiler::Behaviour::SOLID_ROOM,
+        &level_bounds,
+        (min_x, min_y),
+    );
+    let bg_coords = releste_map::autotiler::generate_with_behavior_at(
+        &bg_grid,
+        &session.bg_tilesets,
+        releste_map::autotiler::Behaviour::BACKGROUND_ROOM,
+        &level_bounds,
+        (min_x, min_y),
+    );
     // Vanilla keeps one tile grid for the whole level and clips it to the camera
     // (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:96-128,268-271,
     // references/Celeste.exe.cs.d/Monocle/TileGrid.cs:140-171). Drawing only the current
@@ -2516,6 +2713,15 @@ pub(crate) fn tile_draws(
     // its own window out of the shared level-wide autotile grid.
     for other in &session.doc.rooms {
         let other_origin = (room_tiles(other).0 - min_x, room_tiles(other).1 - min_y);
+        let other_win = TileWindow::new(
+            other_origin.0,
+            other_origin.1,
+            other_origin.0 + (other.bounds.w / TILE).round() as i32,
+            other_origin.1 + (other.bounds.h / TILE).round() as i32,
+        );
+        if !other_win.overlaps(draw_window) {
+            continue;
+        }
         push_tiles(
             &mut out,
             other,
@@ -2526,11 +2732,11 @@ pub(crate) fn tile_draws(
                 tint: WHITE,
                 session,
                 tex_size,
-                behaviour: releste_map::autotiler::Behaviour::SOLID_ROOM,
-                level_bounds: &level_bounds,
                 level_origin: other_origin,
                 merged: &solid_grid,
+                coords: &solid_coords,
                 covered_by: Some(&other.fg_scenery),
+                draw_window: Some(draw_window),
             },
         );
         push_tiles(
@@ -2543,11 +2749,11 @@ pub(crate) fn tile_draws(
                 tint: WHITE,
                 session,
                 tex_size,
-                behaviour: releste_map::autotiler::Behaviour::BACKGROUND_ROOM,
-                level_bounds: &level_bounds,
                 level_origin: other_origin,
                 merged: &bg_grid,
+                coords: &bg_coords,
                 covered_by: Some(&other.bg_scenery),
+                draw_window: Some(draw_window),
             },
         );
     }
@@ -2596,12 +2802,9 @@ fn push_tiles(
     // this room's window back out.
     let origin = ctx.level_origin;
     let merged = ctx.merged;
-    let coords = releste_map::autotiler::generate_with_behavior(
-        merged,
-        defs,
-        ctx.behaviour,
-        ctx.level_bounds,
-    );
+    // The autotile result is computed once per layer by the caller (see
+    // [`TileDrawCtx::coords`]); this function only reads this room's window out of it.
+    let coords = ctx.coords;
 
     for ty in 0..tiles.height {
         for tx in 0..tiles.width {
@@ -2609,6 +2812,19 @@ fn push_tiles(
             if value == 0 {
                 continue; // 0 = empty
             }
+            let gx = origin.0 + tx as i32;
+            let gy = origin.1 + ty as i32;
+            // Vanilla clips the level-wide tile grid to the camera; skip every
+            // cell outside the requested window before doing any atlas lookup.
+            if let Some(window) = ctx.draw_window {
+                if !window.contains(gx, gy) {
+                    continue;
+                }
+            }
+            debug_assert!(
+                gx >= 0 && gy >= 0,
+                "windowed tile draw must never see negative grid cells"
+            );
             // M6: a non-empty scenery cell replaces this base tile entirely.
             if ctx
                 .covered_by
@@ -2640,8 +2856,8 @@ fn push_tiles(
             let Some((tw, th)) = (ctx.tex_size)(atlas_id) else {
                 continue; // texture not uploaded (unconverted .data); load_atlas already warned
             };
-            let gx = (origin.0 + tx as i32).max(0) as u32;
-            let gy = (origin.1 + ty as i32).max(0) as u32;
+            let gx = gx.max(0) as u32;
+            let gy = gy.max(0) as u32;
             let (col, row) = coords[(gy as usize) * (merged.width as usize) + (gx as usize)];
             // No mask matched: vanilla leaves that cell empty
             // (references/Celeste.exe.cs.d/Celeste/Autotiler.cs:341 `return null;`).
@@ -3683,6 +3899,12 @@ mod tests {
             ..Default::default()
         };
         let size = |_id: u32| Some((8u32, 8u32));
+        let isolated_coords = releste_map::autotiler::generate_with_behavior(
+            &tiles,
+            &defs,
+            releste_map::autotiler::Behaviour::SOLID_ROOM,
+            &[(0, 0, 2, 1)],
+        );
 
         let mut out = Vec::new();
         push_tiles(
@@ -3695,11 +3917,11 @@ mod tests {
                 tint: WHITE,
                 session: &session,
                 tex_size: &size,
-                behaviour: releste_map::autotiler::Behaviour::SOLID_ROOM,
-                level_bounds: &[(0, 0, 2, 1)],
                 level_origin: (0, 0),
                 merged: &tiles,
+                coords: &isolated_coords,
                 covered_by: Some(&cover),
+                draw_window: None,
             },
         );
         assert_eq!(out.len(), 1, "the covered cell must not draw (M6)");
@@ -3722,14 +3944,106 @@ mod tests {
                 tint: WHITE,
                 session: &session,
                 tex_size: &size,
-                behaviour: releste_map::autotiler::Behaviour::SOLID_ROOM,
-                level_bounds: &[(0, 0, 2, 1)],
                 level_origin: (0, 0),
                 merged: &tiles,
+                coords: &isolated_coords,
                 covered_by: None,
+                draw_window: None,
             },
         );
         assert_eq!(full.len(), 2, "without the overlay both cells draw");
+    }
+
+    /// Windowed tile draws on a long (LostLevels-style) level must land in the
+    /// same coordinate space as the merged grid, and rooms outside the window
+    /// must not panic while their edge tiles are pasted.
+    ///
+    /// Two regressions are covered here:
+    /// - `draw_window` is stored window-local (cell 0 = `min_x`/`min_y`);
+    ///   comparing it against global coordinates dropped every draw on a level
+    ///   whose rooms start far from the origin.
+    /// - `merge_room_grid` pastes every room, including ones whose local origin
+    ///   is negative; the edge growth must bounds-check `gx` before indexing
+    ///   `occupied`.
+    #[test]
+    fn windowed_tile_draws_at_large_level_coordinates() {
+        use releste_render::atlas::{Sprite, TextureGroup, TextureKind};
+        let mut session = seam_session();
+        // A minimal atlas with one tile sprite, as in `scenery_cells_replace_the_underlying_autotile`.
+        session.atlas = SpriteAtlas::new(
+            AtlasDescriptor {
+                name: "Test".into(),
+                version: 0,
+                links: Vec::new(),
+                textures: vec![TextureGroup {
+                    name: "Test0".into(),
+                    kind: TextureKind::Png,
+                    source: "atlas/Test/Test0.png".into(),
+                    width: Some(8),
+                    height: Some(8),
+                    sprites: vec![Sprite {
+                        name: "tilesets\\test".into(),
+                        x: 0,
+                        y: 0,
+                        w: 8,
+                        h: 8,
+                        origin_x: 0,
+                        origin_y: 0,
+                        frame_w: 8,
+                        frame_h: 8,
+                        source: None,
+                    }],
+                }],
+            },
+            Path::new("/nonexistent"),
+        );
+        let room = |name: &str, x: f32| Room {
+            name: name.into(),
+            bounds: RectDef {
+                x,
+                y: 0.0,
+                w: 16.0,
+                h: 8.0,
+            },
+            tiles: Tileset {
+                atlas: "Test".into(),
+                width: 2,
+                height: 1,
+                tiles: vec![1, 1],
+            },
+            bg: Tileset::new("Test", 2, 1),
+            entities: Vec::new(),
+            triggers: Vec::new(),
+            script: None,
+            ..Default::default()
+        };
+        // x=40032 is beyond the Fx integer range (32767px); its tile origin
+        // (5004) is still a plain i32. The second room sits far outside the
+        // camera window and exercises the bounds check.
+        session.doc.rooms = vec![room("lvl_big", 40_032.0), room("lvl_far", 0.0)];
+        let mut defs = releste_map::TilesetsDoc::default();
+        defs.tilesets.insert(
+            "1".into(),
+            releste_map::TilesetDef {
+                path: "tilesets/test".into(),
+                masks: vec![releste_map::MaskEntry {
+                    mask: [2; 9],
+                    tiles: vec![(0, 0)],
+                    sprites: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        session.tilesets = defs;
+
+        let size = |_id: u32| Some((8u32, 8u32));
+        let window = TileWindow::around_camera((40_040.0, 4.0), 1.0, 24);
+        let draws = tile_draws_in_window(&session, &size, 0, window);
+        assert_eq!(
+            draws.len(),
+            2,
+            "both cells of the in-window room must draw at large coordinates"
+        );
     }
 
     /// A wall that continues from one room into the next must autotile as one wall.

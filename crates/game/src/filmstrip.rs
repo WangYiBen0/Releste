@@ -45,8 +45,9 @@ impl CpuTextures {
 
 /// Compose `draws` onto a `w`x`h` canvas whose top-left is `origin` in world space.
 ///
-/// Painter's algorithm by `layer` (ascending), nearest-neighbour sampling, source-over
-/// blending with the draw's vertex colour -- the same order and colours the batch uses.
+/// Painter's algorithm by `layer` (ascending), nearest-neighbour sampling, and the same
+/// blend equations the batch uses: premultiplied source-over for normal draws, `src + dst`
+/// for [`SpriteDraw::additive`] draws (the second wgpu pipeline, `gpu.rs:ADDITIVE_BLEND`).
 pub fn compose(
     textures: &CpuTextures,
     draws: &[SpriteDraw],
@@ -128,22 +129,46 @@ pub fn compose(
                 ];
                 let dst = canvas.get_pixel(tx as u32, ty as u32).0;
                 let dst_a = f32::from(dst[3]) / 255.0;
-                let out_a = alpha + dst_a * (1.0 - alpha);
-                let blend = |s: f32, d: u8| -> u8 {
-                    let d = f32::from(d) / 255.0;
-                    let v = (s * alpha + d * dst_a * (1.0 - alpha)) / out_a.max(f32::EPSILON);
-                    (v * 255.0).round().clamp(0.0, 255.0) as u8
-                };
-                canvas.put_pixel(
-                    tx as u32,
-                    ty as u32,
-                    Rgba([
-                        blend(src[0], dst[0]),
-                        blend(src[1], dst[1]),
-                        blend(src[2], dst[2]),
-                        (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
-                    ]),
-                );
+                // `src` is texel (premultiplied in the packed page) * vertex colour, which is
+                // exactly the fragment shader output (`gpu.rs:fs_main`). Match the two wgpu
+                // blend states: normal = premultiplied src-over, additive = One/One src + dst.
+                // The canvas starts at alpha 255 and both equations keep it there, so its
+                // stored alpha is already premultiplied and needs no unpremultiply divide.
+                if draw.additive {
+                    let add = |s: f32, d: u8| -> u8 {
+                        ((s + f32::from(d) / 255.0) * 255.0)
+                            .round()
+                            .clamp(0.0, 255.0) as u8
+                    };
+                    let out_a = (alpha + dst_a).min(1.0);
+                    canvas.put_pixel(
+                        tx as u32,
+                        ty as u32,
+                        Rgba([
+                            add(src[0], dst[0]),
+                            add(src[1], dst[1]),
+                            add(src[2], dst[2]),
+                            (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
+                        ]),
+                    );
+                } else {
+                    let out_a = alpha + dst_a * (1.0 - alpha);
+                    let blend = |s: f32, d: u8| -> u8 {
+                        let d = f32::from(d) / 255.0;
+                        let v = (s * alpha + d * dst_a * (1.0 - alpha)) / out_a.max(f32::EPSILON);
+                        (v * 255.0).round().clamp(0.0, 255.0) as u8
+                    };
+                    canvas.put_pixel(
+                        tx as u32,
+                        ty as u32,
+                        Rgba([
+                            blend(src[0], dst[0]),
+                            blend(src[1], dst[1]),
+                            blend(src[2], dst[2]),
+                            (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
+                        ]),
+                    );
+                }
             }
         }
     }
@@ -356,4 +381,39 @@ pub fn write(path: &Path, frames: &[RgbaImage]) -> Result<()> {
         .save(path)
         .with_context(|| format!("failed to write {}", path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use releste_math::Vec2;
+
+    fn one_pixel_texture() -> CpuTextures {
+        let mut page = RgbaImage::new(1, 1);
+        page.put_pixel(0, 0, Rgba([200, 100, 50, 255]));
+        CpuTextures {
+            pages: HashMap::from([(0, page)]),
+        }
+    }
+
+    /// The CPU compositor must use the same One/One equation as the wgpu additive
+    /// pipeline (`crates/render/src/gpu.rs:128-139`) for `SpriteDraw::additive`; without
+    /// it the headless `purplesunset` backdrop paints an opaque purple haze instead of a
+    /// faint additive glow.
+    #[test]
+    fn additive_draw_adds_to_the_destination() {
+        let textures = one_pixel_texture();
+        let draw = SpriteDraw::new(
+            0,
+            Vec2::from_f32s(0.0, 0.0),
+            Vec2::from_f32s(1.0, 1.0),
+            ((0.0, 0.0), (1.0, 1.0)),
+        )
+        .with_additive(true)
+        .with_color([0.25, 0.25, 0.25, 0.25]);
+        let image = compose(&textures, &[draw], (0.0, 0.0), 1, 1);
+        let px = image.get_pixel(0, 0).0;
+        // texel * 0.25 + canvas (28,28,36) = (78,53,49); alpha saturates at 255.
+        assert_eq!(px, [78, 53, 49, 255]);
+    }
 }

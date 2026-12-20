@@ -234,7 +234,7 @@ Because of distribution licensing, the following is **not committed** (passively
 ignored by `.gitignore` and actively blocked by the pre-commit
 `restricted-content` hook):
 
-- `references/` (~13 GB): vanilla Celeste executables / DLLs / decompiled source
+- most of `references/` (~13 GB): vanilla Celeste executables / DLLs / decompiled source (only `references/README.md`, `references/*.png` screenshots and submodule links are tracked)
 - `assets/`, `assets-src/`, `resources/`, `maps/Gameplay/`: art / audio / maps derived from vanilla assets
 - `libfmod.so` and other shared libraries: FMOD is proprietary, supply your own
 - our own binary formats such as `.map`

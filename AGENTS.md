@@ -310,9 +310,12 @@ caveats live in `docs/implementation-status.md`; the plan lives in `ROADMAP.md`.
 - Vanilla behaviour is the reference; its structure is not. A ported behaviour
   records the source it follows in the implementing comment, so the port can be
   audited (`docs/player-parity.md`).
-- The reference tree stays local and untracked. Its code, assets, strings and
-  screenshots never enter the repository, the build, a commit message or a
-  runtime crate (4.6).
+- Reference material lives under `references/`. Only `references/README.md`
+  (ASCII-only), the `references/*.png` screenshots, and git submodule links
+  declared in `.gitmodules` are tracked; vanilla binaries, decompiled sources,
+  and other third-party content stay local and gitignored. Reference code,
+  assets, and strings never enter the build, a commit message, or a runtime
+  crate (4.6).
 - Third-party networking designs are informational only. Releste is not
   compatible with any of them, adopts no rollback or world-sync model (4.4),
   and a paper or a link is not a dependency.

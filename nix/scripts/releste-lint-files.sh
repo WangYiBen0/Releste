@@ -8,7 +8,8 @@
 # Why a hand-written script instead of an off-the-shelf pre-commit-hooks
 # package: nixpkgs does not package it, these checks are simple enough to
 # express in shell, and keeping them here puts the "must never be committed"
-# rules (references/, assets/, shared libraries, .map) in one place.
+# rules (assets/, shared libraries, .map, and non-allowlisted references/) in
+# one place.
 #
 # Usage:
 #   releste-lint-files <mode> [--maxkb=N] <file>...
@@ -22,7 +23,7 @@
 #   conflict       reject merge conflict markers
 #   private-key    reject private keys
 #   case-conflict  reject file names differing only in case
-#   ascii          reject non-ASCII bytes (AGENTS.md 5.4)
+#   ascii          reject non-ASCII bytes in text files (AGENTS.md 5.4)
 
 set -euo pipefail
 
@@ -42,14 +43,25 @@ fi
 failed=0
 note() { printf '%s\n' "$*" >&2; failed=1; }
 
+# Return true when the path is a submodule link declared in .gitmodules.
+is_submodule_path() {
+  [ -f .gitmodules ] || return 1
+  sed -n 's/^[[:space:]]*path[[:space:]]*=[[:space:]]*//p' .gitmodules \
+    | grep -Fxq -- "$1"
+}
+
 # Return the reason a path is restricted (an empty string means allowed).
 #
 # More specific rules must come before the generic extension rules, otherwise
 # they can never match.
 restricted_reason() {
+  if is_submodule_path "$1"; then
+    echo ""
+    return 0
+  fi
   case "$1" in
-    libfmod* | fmod*.so | fmod*.dll | fmod*.dylib)
-      echo "proprietary FMOD library (the user provides it; point RELESTE_FMOD_LIB at it)"
+    references/*.png | references/README.md)
+      echo ""
       ;;
     references/* | assets/* | assets-src/*)
       echo "third-party or derived content (not redistributable)"
@@ -138,12 +150,13 @@ for f in "$@"; do
       ;;
 
     ascii)
-      # Localisation data and Chinese translations are the only exceptions
-      # (AGENTS.md 5.4): the editor catalogs under locales/,
-      # CONTRIBUTING-i18n.md and the *.zh.md translations.
+      # Localisation data, Chinese translations, and binary screenshots are
+      # the only exceptions (AGENTS.md 5.4): editor catalogs under locales/,
+      # CONTRIBUTING-i18n.md, *.zh.md translations, and references/*.png.
       case "$f" in
-        *l10n* | *i18n* | *locale* | *.po | *.ftl | *.zh.md) ;;
+        *l10n* | *i18n* | *locale* | *.po | *.ftl | *.zh.md | references/*.png) ;;
         *)
+          is_text "$f" || continue
           if [ -n "$(LC_ALL=C tr -d '\0-\177' <"$f" | head -c 1)" ]; then
             note "FAIL non-ASCII byte:$f"
             LC_ALL=C grep -nP '[^\x00-\x7F]' -- "$f" 2>/dev/null | head -5 | sed 's/^/    /' >&2 || true

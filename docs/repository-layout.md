@@ -55,7 +55,8 @@ releste/
   # ---- build inputs (gitignored) ------------------------------------
   assets-src/           # original Celeste assets (user-provided)
   assets/               # converted output (gitignored; see README)
-  references/           # vanilla Celeste binaries/decompiled sources (~13 GB, not committed)
+  references/           # local vanilla reference checkout (gitignored except
+                        #   README.md, *.png screenshots and submodule links)
 ```
 
 ## Rules that follow from the tree

@@ -19,7 +19,7 @@ use tracing::{debug, info, warn};
 
 use crate::paths::Paths;
 use crate::player::{Input, PLAYER_H, PLAYER_H_PX, PLAYER_W, PLAYER_W_PX, Player};
-use crate::session::{Session, SpriteUv};
+use crate::session::{Session, SpriteUv, TileWindow};
 
 /// Debounce window for `FileWatcher`, ROADMAP step 10: 100ms.
 const WATCH_DEBOUNCE_MS: u64 = 100;
@@ -31,6 +31,12 @@ const CAMERA_LERP: Fx = Fx::from_ratio(19, 256);
 /// Room transition duration 0.65s = 39 ticks (`Level.NextTransitionDuration`,
 /// references/Celeste.exe.cs.d/Celeste/Level.cs:57, Reset references/Celeste.exe.cs.d/Celeste/Level.cs:1638).
 const TRANSITION_TICKS: u32 = 39;
+/// Extra tile rows/columns around the camera kept in the batched tile grid.
+///
+/// The window is materialised with this margin so autotiling still sees the
+/// neighbouring rooms' tiles at a seam, exactly like vanilla's level-wide
+/// `VirtualMap` (references/Celeste.exe.cs.d/Celeste/LevelLoader.cs:96-128).
+const STATIC_VIEW_MARGIN: i32 = 24;
 
 /// Vanilla `Level.CameraOffsetXInterval` (`references/Celeste.exe.cs.d/Celeste/Level.cs:103`).
 const CAMERA_OFFSET_X_INTERVAL: f32 = 48.0;
@@ -234,6 +240,9 @@ pub struct GameService {
     static_dirty: bool,
     /// Room the static batch currently corresponds to (rebuild on room change -- vanilla draws only one room at a time).
     built_room: String,
+    /// Level-grid window the static batch was built for. Rebuilt when the camera
+    /// leaves it, as vanilla clips the level-wide tile grid to the camera.
+    built_window: Option<TileWindow>,
     /// Current room (vanilla `Session.Level` semantics: it switches to the new room as the transition starts,
     /// and camera clamping, room filtering and EnforceBounds all follow it).
     current_room: String,
@@ -307,6 +316,24 @@ pub struct GameService {
 }
 
 impl GameService {
+    /// Recover a camera center into the level-grid coordinate space used by
+    /// `TileWindow` and `Session`'s merged tile grid.
+    ///
+    /// `Vec2` stores world pixels as `Fx` (Q16.16 i32), which wraps on levels
+    /// wider than 32768 px (LostLevels reaches x=146384). The tile grid, by
+    /// contrast, uses the room's true `f32` `bounds`. Both `center` and the
+    /// room origin wrap identically, so their difference is the small,
+    /// wrap-free camera offset within the room; adding it back to the true
+    /// origin recovers the same coordinate epoch as the tile grid.
+    fn wrapped_center_to_level_px(center: Vec2, room: &releste_map::Room) -> (f32, f32) {
+        let fx_to_px = |v: Fx| v.bits() as f32 / releste_math::Fx::ONE as f32;
+        let origin = Vec2::from_f32s(room.bounds.x, room.bounds.y);
+        (
+            room.bounds.x + (fx_to_px(center.x) - fx_to_px(origin.x)),
+            room.bounds.y + (fx_to_px(center.y) - fx_to_px(origin.y)),
+        )
+    }
+
     /// Build the service. With `gpu` as `None` (headless) no static batch is built.
     pub fn new(
         session: Session,
@@ -330,7 +357,7 @@ impl GameService {
         // load-time spawn point (`references/Celeste.exe.cs.d/Celeste/Level.cs:1303-1315`).
         let initial_spawn = session.spawn;
 
-        let (session, static_draws, built_room) = match gpu {
+        let (session, static_draws, built_room, built_window) = match gpu {
             Some(gpu) => {
                 let mut session = session;
                 let idx = session
@@ -339,11 +366,17 @@ impl GameService {
                     .iter()
                     .position(|r| r.name == spawn_room)
                     .unwrap_or(0);
-                let draws = session.build_static(gpu, idx);
+                // The initial camera center is already clamped to the spawn room
+                // (`Self::vanilla_camera_center`); use it to seed the static
+                // tile window instead of materialising the whole level.
+                let center = Self::vanilla_camera_center(&session, anchor, &spawn_room);
+                let center_px = Self::wrapped_center_to_level_px(center, &session.doc.rooms[idx]);
+                let window = TileWindow::around_camera(center_px, 1.0, STATIC_VIEW_MARGIN);
+                let draws = session.build_static(gpu, idx, window);
                 let built = session.doc.rooms[idx].name.clone();
-                (session, draws, built)
+                (session, draws, built, Some(window))
             }
-            None => (session, Vec::new(), spawn_room.clone()),
+            None => (session, Vec::new(), spawn_room.clone(), None),
         };
         // Clamp the camera into the spawn room (vanilla: the camera is always inside the room bounds).
         let camera = Camera::at(Self::vanilla_camera_center(&session, anchor, &spawn_room));
@@ -365,6 +398,7 @@ impl GameService {
             transition_previous_room: None,
             static_dirty: gpu.is_none(),
             built_room,
+            built_window,
             current_room,
             transition: None,
             overflow_warned: false,
@@ -408,7 +442,7 @@ impl GameService {
         let current_room = spawn_room.clone();
         let anchor = player.pos + Vec2::from_f32s(PLAYER_W * 0.5, PLAYER_H);
         let initial_spawn = session.spawn;
-        let (session, static_draws, built_room) = match gpu {
+        let (session, static_draws, built_room, built_window) = match gpu {
             Some(gpu) => {
                 let idx = session
                     .doc
@@ -417,11 +451,14 @@ impl GameService {
                     .position(|r| r.name == spawn_room)
                     .unwrap_or(0);
                 let mut session = session;
-                let draws = session.build_static(gpu, idx);
+                let center = Self::vanilla_camera_center(&session, anchor, &spawn_room);
+                let center_px = Self::wrapped_center_to_level_px(center, &session.doc.rooms[idx]);
+                let window = TileWindow::around_camera(center_px, 1.0, STATIC_VIEW_MARGIN);
+                let draws = session.build_static(gpu, idx, window);
                 let built = session.doc.rooms[idx].name.clone();
-                (session, draws, built)
+                (session, draws, built, Some(window))
             }
-            None => (session, Vec::new(), spawn_room.clone()),
+            None => (session, Vec::new(), spawn_room.clone(), None),
         };
         let camera = Camera::at(Self::vanilla_camera_center(&session, anchor, &spawn_room));
 
@@ -430,6 +467,7 @@ impl GameService {
         self.static_draws = static_draws;
         self.static_dirty = gpu.is_none();
         self.built_room = built_room;
+        self.built_window = built_window;
         self.current_room = current_room;
         self.reported_room = spawn_room;
         self.camera = camera;
@@ -964,8 +1002,12 @@ impl GameService {
         // The clear color comes from the map style (`<Style color=...>` -> `MapStyle::background_color`).
         gpu.set_clear_color(self.session.clear_color());
 
-        // Vanilla draws only one room at a time: when a transition starts (`Session.Level` already switched to the new room)
-        // or on hot reload, the static batch is rebuilt from the current room.
+        // Rebuild the static batch on hot reload, on room change, or when the
+        // interpolated camera leaves the window the batch was built for.
+        // Vanilla clips its level-wide tile grids to the camera each frame
+        // (references/Celeste.exe.cs.d/Monocle/TileGrid.cs:140-171), so a
+        // bounded, camera-following batch is the equivalent here; rebuilding
+        // only when the camera crosses a whole window keeps it off the hot path.
         let room_name = self.current_room.clone();
         let room_idx = self
             .session
@@ -974,9 +1016,16 @@ impl GameService {
             .iter()
             .position(|r| r.name == room_name)
             .unwrap_or(0);
-        if self.static_dirty || self.built_room != room_name {
-            self.static_draws = self.session.build_static(gpu, room_idx);
+        let view = self.camera_tile_window(alpha);
+        let needs_rebuild = self.static_dirty
+            || self.built_room != room_name
+            || self
+                .built_window
+                .is_none_or(|built| !built.contains_window(view));
+        if needs_rebuild {
+            self.static_draws = self.session.build_static(gpu, room_idx, view);
             self.built_room = room_name;
+            self.built_window = Some(view);
             self.static_dirty = false;
         }
 
@@ -1212,6 +1261,26 @@ impl GameService {
         Camera::at(self.camera_pos(alpha))
     }
 
+    /// The level-grid window the interpolated camera can see this frame.
+    ///
+    /// `Camera::position` is the viewport **centre** in `Fx` world pixels and
+    /// large levels exceed the `Fx` integer range, so the bits are converted
+    /// with 64-bit math at this render boundary (AGENTS.md 5.1).
+    fn camera_tile_window(&self, alpha: f32) -> TileWindow {
+        let center = self.unshaken_camera_pos(alpha);
+        let zoom = self.camera.zoom.bits() as f32 / releste_math::Fx::ONE as f32;
+        let room_index = self
+            .session
+            .doc
+            .rooms
+            .iter()
+            .position(|r| r.name == self.current_room)
+            .unwrap_or(0);
+        let center_px =
+            Self::wrapped_center_to_level_px(center, &self.session.doc.rooms[room_index]);
+        TileWindow::around_camera(center_px, zoom, STATIC_VIEW_MARGIN)
+    }
+
     /// This frame's lighting: the area's darkness plus the current room's lights.
     ///
     /// Rebuilt every frame like the backdrop and grass draws, because hot reload can change
@@ -1226,13 +1295,33 @@ impl GameService {
             .iter()
             .position(|r| r.name == self.current_room)
             .unwrap_or(0);
+        // Vanilla only scans the solid tiles around each light
+        // (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:331-394).
+        // Uploading the whole level grid would be hundreds of MB on a large
+        // map, so clip it to the camera (plus room bounds during a pan).
+        let mut view = self.camera_tile_window(0.5);
+        for room in &self.session.doc.rooms {
+            let x0 = (room.bounds.x / crate::sprites::TILE_PX as f32).round() as i32;
+            let y0 = (room.bounds.y / crate::sprites::TILE_PX as f32).round() as i32;
+            let room_win = TileWindow::new(
+                x0,
+                y0,
+                x0 + (room.bounds.w / crate::sprites::TILE_PX as f32).round() as i32,
+                y0 + (room.bounds.h / crate::sprites::TILE_PX as f32).round() as i32,
+            );
+            if self.current_room == room.name
+                || self.transition_previous_room.as_deref() == Some(room.name.as_str())
+            {
+                view = view.union(room_win);
+            }
+        }
         releste_render::lighting::Lighting {
             alpha,
             lights: self.session.lights_in_room(room_index),
             blooms: self.session.blooms_in_room(room_index),
             // The tile grid stands in for vanilla's `LightOcclude` pass; see
             // `Session::occluders`.
-            occluders: self.session.occluders(),
+            occluders: self.session.occluders(view),
         }
     }
 
@@ -1836,6 +1925,28 @@ impl GameService {
         self.transition_statics = Some(std::mem::take(&mut self.static_draws));
         self.transition_animated_tiles = Some(std::mem::take(&mut self.session.animated_tiles));
         self.transition_previous_room = Some(self.current_room.clone());
+        // Both rooms are visible while the camera pans between them. Widen the
+        // tile window to cover the whole pan, and force a rebuild so the new
+        // room's tiles arrive alongside the retained previous-room batch.
+        let from_center = camera_from;
+        let to_center = camera_to;
+        // The pan spans two adjacent rooms (<65536 px), so recovering both
+        // centers relative to the from-room's true origin keeps them in the
+        // same unwrapped epoch as the merged tile grid.
+        let from_room = self
+            .session
+            .doc
+            .rooms
+            .iter()
+            .find(|r| r.name == self.current_room)
+            .cloned()
+            .unwrap_or_else(|| self.session.doc.rooms[0].clone());
+        let from_px = Self::wrapped_center_to_level_px(from_center, &from_room);
+        let to_px = Self::wrapped_center_to_level_px(to_center, &from_room);
+        let pan_window = TileWindow::around_camera(from_px, 1.0, STATIC_VIEW_MARGIN)
+            .union(TileWindow::around_camera(to_px, 1.0, STATIC_VIEW_MARGIN));
+        self.built_window = Some(pan_window);
+        self.static_dirty = true;
         self.current_room = next_room;
         // `Session.DeathsInCurrentLevel = 0` as soon as the session's level becomes the new
         // room (`references/Celeste.exe.cs.d/Celeste/Level.cs:1508`); the counter lives on

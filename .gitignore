@@ -15,7 +15,12 @@ result-*
 # Restricted Contents
 # -------------------------------------------------------------
 
-/references/
+/references/Celeste/
+/references/Celeste-with-Everest/
+/references/Celeste.Content.dll.cs.d/
+/references/Celeste.Mod.mm.dll.cs.d/
+/references/Celeste.dll.cs.d/
+/references/CelesteRanked.zip.d/
 
 # Proprietary libs (like FMOD)
 *.so

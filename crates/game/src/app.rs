@@ -657,6 +657,11 @@ impl GameApp {
     /// Apply the paused flag to the service.
     fn set_paused(&mut self, paused: bool) {
         if let Some(service) = self.service_mut() {
+            // The UI stack reports `Paused` on every frame while a menu owns the
+            // keyboard, so only a real state change is worth a log line.
+            if service.paused == paused {
+                return;
+            }
             service.paused = paused;
             if paused {
                 info!("paused");
