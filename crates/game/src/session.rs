@@ -2523,7 +2523,11 @@ fn merge_room_grid(
             {
                 for d in 1..4 {
                     let gy = oy - d;
+                    // The grid is window-local, so a room's top edge can land below the
+                    // window bottom: `gy` exceeds the grid height. Without this guard
+                    // the `occupied` index runs past the end of the buffer.
                     if gy < 0
+                        || gy >= level_size.1 as i32
                         || gx < 0
                         || gx >= level_size.0 as i32
                         || occupied[(gy as usize) * (level_size.0 as usize) + gx as usize]
@@ -4194,6 +4198,52 @@ mod tests {
         let size = |_id: u32| Some((8u32, 8u32));
         // Camera around the spawn room's centre with a margin large enough to push the
         // window top above the room's bottom edge.
+        let window = TileWindow::around_camera((160.0, 92.0), 1.0, 24);
+        let _ = tile_draws_in_window(&session, &size, 0, window);
+    }
+
+    /// A room entirely below the materialised window must be clipped by the top-edge
+    /// growth loop, not panic.
+    ///
+    /// Regression: 5-MirrorTemple has rooms below the spawn room's camera window, so
+    /// `merge_room_grid` computed `gy >= level_size.1` for a room's top edge; the top
+    /// loop only guarded `gy < 0` and indexed `occupied` past the end of the buffer.
+    #[test]
+    fn tile_window_clips_rooms_below_the_grid() {
+        let mut session = seam_session();
+        let mut spawn = Room {
+            name: "lvl_spawn".into(),
+            bounds: RectDef {
+                x: 0.0,
+                y: 0.0,
+                w: 320.0,
+                h: 184.0,
+            },
+            tiles: Tileset::new("Test", 40, 23),
+            bg: Tileset::new("Test", 40, 23),
+            ..Default::default()
+        };
+        for tx in 0..40 {
+            spawn.tiles.set(tx, 22, 1);
+        }
+        let mut below = Room {
+            name: "lvl_below".into(),
+            bounds: RectDef {
+                x: 0.0,
+                y: 2_000.0,
+                w: 80.0,
+                h: 80.0,
+            },
+            tiles: Tileset::new("Test", 10, 10),
+            bg: Tileset::new("Test", 10, 10),
+            ..Default::default()
+        };
+        // A solid top row is what enters the top-edge growth loop.
+        for tx in 0..10 {
+            below.tiles.set(tx, 0, 1);
+        }
+        session.doc.rooms = vec![spawn, below];
+        let size = |_id: u32| Some((8u32, 8u32));
         let window = TileWindow::around_camera((160.0, 92.0), 1.0, 24);
         let _ = tile_draws_in_window(&session, &size, 0, window);
     }
