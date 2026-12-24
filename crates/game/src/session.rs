@@ -519,7 +519,7 @@ struct BackdropCtx<'a> {
 ///   in frame coordinates, and this function applies that trim offset when it builds the
 ///   [`SpriteDraw`] (`MTexture`, `references/Celeste.exe.cs.d/Monocle/MTexture.cs:181-184`).
 /// - `blendmode="additive"` selects the backend's second pipeline
-///   (`SpriteDraw::additive` -> `wgpu` `src + dst`), matching `BlendState.Additive`
+///   (`SpriteDraw::additive` -> `wgpu` `src * src_alpha + dst`), matching `BlendState.Additive`
 ///   (`references/Celeste.exe.cs.d/Celeste/MapData.cs:383-398`). `FlipX`/`FlipY` map to `SpriteDraw::with_flip_x`/`...
 ///   with_flip_y` exactly as `Parallax.Render` derives `SpriteEffects`
 ///   (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:87-97`). The horizontal drift driven by `WindMultiplier` (`references/Celeste.exe.cs.d/Celeste/Parallax.cs:31`) is
@@ -2118,6 +2118,17 @@ impl Session {
                             .with_color(WHITE),
                     );
                 }
+                "picoconsole" => {
+                    // Vanilla `PicoConsole` uses `JustifyOrigin(0.5f, 1f)`: the
+                    // bottom center sits at the entity position
+                    // (`references/Celeste.exe.cs.d/Celeste/PicoConsole.cs:17-20`).
+                    let top_left = anchor - Vec2::from_f32s(w * 0.5, h);
+                    out.push(
+                        SpriteDraw::new(id, top_left, Vec2::from_f32s(w, h), uv)
+                            .with_layer(entity_layer(&e.kind))
+                            .with_color(WHITE),
+                    );
+                }
                 _ => {
                     // Decal-like: the content center is placed at the position.
                     let top_left = anchor - Vec2::from_f32s(w * 0.5, h * 0.5);
@@ -2784,11 +2795,16 @@ pub(crate) fn tile_draws_in_window(
 /// Sources, one per arm: `references/Celeste.exe.cs.d/Celeste/FlutterBird.cs:34` (-9999),
 /// `references/Celeste.exe.cs.d/Celeste/Lamp.cs:13` (5),
 /// `references/Celeste.exe.cs.d/Celeste/IntroCar.cs:20,41` (body 1, wheels 3).
+///
+/// The PICO-8 console is `Depth = 1000`
+/// (`references/Celeste.exe.cs.d/Celeste/PicoConsole.cs:15`), so its layer is
+/// `-1000` (in front of the player, who is at layer 0).
 fn entity_layer(kind: &str) -> i32 {
     match kind {
         "flutterbird" => 9_999, // -(-9999)
         "lamp" => -5,
         "introCar" => -1,
+        "picoconsole" => -1_000,
         _ => Layer::Entities.value(),
     }
 }
@@ -2825,10 +2841,10 @@ fn push_tiles(
             let gy = origin.1 + ty as i32;
             // Vanilla clips the level-wide tile grid to the camera; skip every
             // cell outside the requested window before doing any atlas lookup.
-            if let Some(window) = ctx.draw_window {
-                if !window.contains(gx, gy) {
-                    continue;
-                }
+            if let Some(window) = ctx.draw_window
+                && !window.contains(gx, gy)
+            {
+                continue;
             }
             debug_assert!(
                 gx >= 0 && gy >= 0,

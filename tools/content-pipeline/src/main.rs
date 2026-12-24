@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use releste_content_pipeline::convert_mesh_file;
 use releste_content_pipeline::{Pipeline, PipelineConfig};
 use tracing::info;
 
@@ -52,6 +53,11 @@ struct Args {
     /// `--output`) instead of the namespaced one.
     #[arg(long)]
     flat: bool,
+
+    /// Convert the vanilla 3D mountain OBJ meshes into engine-native `.mesh`
+    /// files. Reads `<source>/Overworld/*.obj` and writes into this directory.
+    #[arg(long, value_name = "DIR")]
+    mesh_out: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -59,6 +65,19 @@ fn main() -> ExitCode {
     releste_kernel::log::init(false);
 
     let args = Args::parse();
+
+    if let Some(dir) = &args.mesh_out {
+        match convert_meshes(&args.source, dir) {
+            Ok(n) => {
+                println!("converted {n} mountain meshes into {}", dir.display());
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("mesh conversion failed: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
 
     if args.dry_run {
         info!("dry-run: no files will be written");
@@ -147,4 +166,21 @@ fn verify_maps(output: &std::path::Path) -> anyhow::Result<(usize, usize, usize)
     }
 
     Ok((files, rooms, entities))
+}
+
+/// Convert the five vanilla mountain OBJ meshes into engine-native `.mesh` files.
+fn convert_meshes(source: &std::path::Path, out: &std::path::Path) -> anyhow::Result<usize> {
+    let dir = source.join("Overworld");
+    let mut count = 0usize;
+    for name in ["mountain", "mountain_wall", "buildings", "moon", "bird"] {
+        let src = dir.join(format!("{name}.obj"));
+        if !src.exists() {
+            eprintln!("warning: missing mesh source {}", src.display());
+            continue;
+        }
+        let dst = out.join(format!("{name}.mesh"));
+        convert_mesh_file(&src, &dst)?;
+        count += 1;
+    }
+    Ok(count)
 }

@@ -88,6 +88,11 @@ pub enum Action {
     SetInvincible(bool),
     /// Start the current map (the main menu's climb button, vanilla `OuiMainMenu.OnBegin`).
     Start,
+    /// Launch the built-in PICO-8 virtual console (vanilla `OuiMainMenu.OnPico8`,
+    /// `references/Celeste.exe.cs.d/Celeste/OuiMainMenu.cs:268`).
+    Pico8,
+    /// Launch the 3D mountain view (vanilla `OuiChapterSelect` -> mountain model).
+    Mountain,
     /// Open the level select screen (vanilla `OuiMainMenu` -> `OuiChapterSelect`).
     LevelSelect,
     /// Load a specific map by name (a level-select row).

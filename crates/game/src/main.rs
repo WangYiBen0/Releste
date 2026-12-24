@@ -14,9 +14,11 @@ mod console;
 mod devtools;
 mod filmstrip;
 use releste_kernel::log as logging;
+mod mountain;
 mod overlay;
 mod particles;
 mod paths;
+mod pico8;
 mod player;
 mod save;
 mod service;
@@ -95,6 +97,10 @@ struct Args {
     /// Start with the interactive debug console open.
     #[arg(long)]
     console: bool,
+
+    /// Open the 3D mountain view immediately (for visual verification / screenshots).
+    #[arg(long)]
+    mountain: bool,
 
     /// Serve a remote command channel while headless: `unix:<path>` or `tcp:<port>`.
     ///
@@ -426,6 +432,7 @@ fn run(args: &Args) -> anyhow::Result<()> {
         args.skin.clone(),
     )
     .with_debug_overlay(args.debug_overlay)
+    .with_mountain(args.mountain)
     .with_console(args.console);
     app.run()
 }

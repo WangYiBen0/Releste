@@ -24,6 +24,7 @@ mod data;
 mod dialog;
 mod error;
 mod mapbin;
+mod mesh;
 mod pipeline;
 pub mod skin;
 pub mod skinpack;
@@ -36,6 +37,7 @@ pub use data::{DecodedTexture, decode};
 pub use dialog::{DialogDocument, DialogEntry};
 pub use error::PipelineError;
 pub use mapbin::{MapBin, MapBinElement};
+pub use mesh::{Mesh, convert_file as convert_mesh_file, from_obj as mesh_from_obj};
 pub use pipeline::{
     Pipeline, PipelineConfig, PipelineReport, default_sync_rules, example_sync_rule,
 };

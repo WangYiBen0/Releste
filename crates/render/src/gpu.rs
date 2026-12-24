@@ -15,6 +15,7 @@
 //! (see `docs/implementation-status.md`).
 
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use bytemuck::{Pod, Zeroable};
@@ -25,6 +26,7 @@ use tracing::{info, warn};
 use crate::atlas::{SpriteAtlas, TextureKind};
 use crate::batch::{SpriteBatch, SpriteVertex};
 use crate::camera::Camera;
+use crate::mesh3d::{CullMode, Draw3D, MESH_UNIFORM_STRIDE, Mesh3DVertex, MeshUniform, Shading};
 
 /// Render error.
 #[derive(Debug, Error)]
@@ -55,6 +57,10 @@ pub enum RenderError {
     Atlas(#[from] crate::atlas::AtlasError),
     #[error("vertex data is not Pod-aligned")]
     BufferCast,
+    #[error("3D mesh {id} is not registered")]
+    Mesh3DNotFound { id: u32 },
+    #[error("texture {id} is not uploaded")]
+    TextureNotFound { id: u32 },
 }
 
 /// Renderer configuration.
@@ -120,19 +126,21 @@ struct Uniforms {
     _pad: [f32; 3],
 }
 
-/// Additive blend: `src + dst` for colour and `src + dst` for alpha.
+/// Additive blend: `src * src_alpha + dst` for colour and `src_alpha + dst_alpha`.
 ///
-/// XNA's `BlendState.Additive` is `ColorSourceBlend = One`, `ColorDestinationBlend = One`,
-/// `AlphaSourceBlend = One`, `AlphaDestinationBlend = One` -- the vanilla backdrops use it
-/// for light effects (`purplesunset`, `godrays`, `northernlights`, ...).
+/// XNA's `BlendState.Additive` is `new BlendState("BlendState.Additive", Blend.SourceAlpha,
+/// Blend.SourceAlpha, Blend.One, Blend.One)` (FNA `BlendState.cs`: colour source `SourceAlpha`,
+/// alpha source `SourceAlpha`, both destinations `One`) -- the vanilla backdrops use it
+/// for light effects (`purplesunset`, `godrays`, `northernlights`, ...) and `HiresSnow` uses
+/// it for snow and overlay.
 const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
+        src_factor: wgpu::BlendFactor::SrcAlpha,
         dst_factor: wgpu::BlendFactor::One,
         operation: wgpu::BlendOperation::Add,
     },
     alpha: wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
+        src_factor: wgpu::BlendFactor::SrcAlpha,
         dst_factor: wgpu::BlendFactor::One,
         operation: wgpu::BlendOperation::Add,
     },
@@ -154,7 +162,7 @@ pub struct GpuRenderer {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
-    /// Second pipeline: identical except for the additive blend state (`src + dst`),
+    /// Second pipeline: identical except for the additive blend state (`src * src_alpha + dst`),
     /// used by draws whose [`SpriteDraw::additive`](crate::SpriteDraw::additive) flag is set.
     additive_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
@@ -195,6 +203,50 @@ pub struct GpuRenderer {
     blit_tiles_capacity: usize,
     /// Kept so the bind group can be rebuilt when the occluder buffer grows.
     blit_layout: wgpu::BindGroupLayout,
+
+    // ---- HiDef 3D pipeline (vanilla Engine.cs:116-118) -------------------------
+    /// Indexed by [Shading::index()][CullMode::index()].
+    mesh3d_pipelines: [[wgpu::RenderPipeline; 3]; 2],
+    mesh3d_uniform_buffer: wgpu::Buffer,
+    mesh3d_uniform_bind_group: wgpu::BindGroup,
+    mesh3d_white_bind_group: wgpu::BindGroup,
+    meshes3d: HashMap<u32, Mesh3DResource>,
+    /// Offscreen display-resolution 3D scene target (vanilla `buffer`).
+    /// Kept alive because `scene3d_view` and the scene bind group reference it.
+    scene3d_target: wgpu::Texture,
+    scene3d_view: wgpu::TextureView,
+    scene3d_depth: wgpu::Texture,
+    /// Blur pass A (half of `scene3d_target`, vanilla `blurA`).
+    blur_a_target: wgpu::Texture,
+    blur_a_view: wgpu::TextureView,
+    /// Blur pass B (half of `scene3d_target`, vanilla `blurB`).
+    blur_b_target: wgpu::Texture,
+    blur_b_view: wgpu::TextureView,
+    /// Sampler for compositing the mountain render targets (LinearClamp, vanilla MountainModel.cs:405).
+    linear_clamp_sampler: wgpu::Sampler,
+    /// Sampler for the Gaussian blur taps (PointClamp, vanilla GaussianBlur.cs:37).
+    point_clamp_sampler: wgpu::Sampler,
+    /// LinearWrap sampler for the HiresSnow overlay (HiresSnow.cs:94), rebuilt
+    /// when the display-resolution mountain targets are recreated.
+    linear_wrap_sampler: wgpu::Sampler,
+    /// Fullscreen blit pipeline with premultiplied alpha blending, for the blur passes.
+    blur_pipeline: wgpu::RenderPipeline,
+    /// Bind group layouts for the blur passes.
+    blur_v_layout: wgpu::BindGroupLayout,
+    blur_h_layout: wgpu::BindGroupLayout,
+    /// Bind groups for the two separable blur passes.
+    blur_h_bind_group: wgpu::BindGroup,
+    blur_v_bind_group: wgpu::BindGroup,
+    /// Uniform buffer holding the blur pixel step and fade (`GaussianBlur.fx`).
+    blur_uniform_buffer: wgpu::Buffer,
+    /// Size of the display-resolution 3D scene target, in pixels.
+    scene3d_size: (u32, u32),
+}
+
+/// A GPU-uploaded 3D mesh.
+struct Mesh3DResource {
+    vertex_buffer: wgpu::Buffer,
+    vertex_count: u32,
 }
 
 impl GpuRenderer {
@@ -418,6 +470,253 @@ impl GpuRenderer {
         });
 
         let vertex_capacity = crate::batch::DEFAULT_CAPACITY * 6;
+        // ---- 3D scene target ---------------------------------------------------
+        // Vanilla renders the mountain into a depth-enabled render target sized to the
+        // display (capped at 1920x1080), blurs it into two half-resolution targets, then
+        // blits both to the screen (MountainModel.cs:179-190, :245-353, :448-455).
+        let scene3d_size = Self::scene3d_size((config.width.max(1), config.height.max(1)));
+        let blur_size = (scene3d_size.0 / 2, scene3d_size.1 / 2);
+        let scene3d_target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene3d-target"),
+            size: wgpu::Extent3d {
+                width: scene3d_size.0,
+                height: scene3d_size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let scene3d_view = scene3d_target.create_view(&wgpu::TextureViewDescriptor::default());
+        let scene3d_depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene3d-depth"),
+            size: wgpu::Extent3d {
+                width: scene3d_size.0,
+                height: scene3d_size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth24Plus,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let make_blur_target = |label: &str| {
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: blur_size.0.max(1),
+                    height: blur_size.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+            (target, view)
+        };
+        let (blur_a_target, blur_a_view) = make_blur_target("scene3d-blur-a");
+        let (blur_b_target, blur_b_view) = make_blur_target("scene3d-blur-b");
+
+        // Samplers used by the HiDef mountain composite and snow overlay:
+        // LinearClamp (MountainModel.cs:405), PointClamp (GaussianBlur.cs:37),
+        // LinearWrap (HiresSnow.cs:94).
+        let linear_clamp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("scene3d-linear-clamp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let point_clamp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("scene3d-point-clamp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let linear_wrap_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("scene3d-linear-wrap"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let scene3d_linear_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene3d-linear-bind-group"),
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&scene3d_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&linear_clamp_sampler),
+                },
+            ],
+        });
+        let blur_b_linear_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene3d-blur-b-linear-bind-group"),
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&blur_b_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&linear_clamp_sampler),
+                },
+            ],
+        });
+
+        // Separable 5-tap Gaussian blur (GaussianBlur.cs:25-52, GaussianBlur.fx PS_GaussianBlur_5).
+        let blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene3d-blur-shader"),
+            source: wgpu::ShaderSource::Wgsl(BLUR_WGSL.into()),
+        });
+        let blur_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("scene3d-blur-uniform"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(
+            &blur_uniform_buffer,
+            0,
+            bytemuck::cast_slice(&[0.0f32, 0.0, 0.75, 0.0]),
+        );
+        let make_blur_layout = |label: &str| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: NonZeroU64::new(16),
+                        },
+                        count: None,
+                    },
+                ],
+            })
+        };
+        let blur_h_layout = make_blur_layout("scene3d-blur-h-layout");
+        let blur_v_layout = make_blur_layout("scene3d-blur-v-layout");
+        let make_blur_pipeline = |label: &str, layout: &wgpu::BindGroupLayout| {
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[layout],
+                push_constant_ranges: &[],
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &blur_shader,
+                    entry_point: Some("vs_blur"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &blur_shader,
+                    entry_point: Some("fs_blur"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let blur_pipeline = make_blur_pipeline("scene3d-blur-pipeline", &blur_h_layout);
+        let blur_h_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene3d-blur-h-bind-group"),
+            layout: &blur_h_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&scene3d_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&point_clamp_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &blur_uniform_buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                },
+            ],
+        });
+        let blur_v_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene3d-blur-v-bind-group"),
+            layout: &blur_v_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&blur_a_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&point_clamp_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &blur_uniform_buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                },
+            ],
+        });
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sprite-vertices"),
             size: (vertex_capacity * std::mem::size_of::<SpriteVertex>()) as u64,
@@ -622,6 +921,223 @@ impl GpuRenderer {
             cache: None,
         });
 
+        // ---- HiDef 3D pipeline ------------------------------------------------
+        // Vanilla selects GraphicsProfile.HiDef and Depth24Stencil8 at startup
+        // (references/Celeste.exe.cs.d/Monocle/Engine.cs:116-118). The mountain
+        // uses a WorldViewProj shader and three cull states (MountainModel.cs:25-47,
+        // :279-302); we mirror that with a depth24plus pipeline.
+        let mesh3d_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh3d-shader"),
+            source: wgpu::ShaderSource::Wgsl(MESH3D_WGSL.into()),
+        });
+        let mesh3d_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh3d-uniforms"),
+            size: MESH_UNIFORM_STRIDE * 512,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mesh3d_uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mesh3d-uniform-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: NonZeroU64::new(std::mem::size_of::<MeshUniform>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let mesh3d_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mesh3d-uniform-bind-group"),
+            layout: &mesh3d_uniform_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &mesh3d_uniform_buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(std::mem::size_of::<MeshUniform>() as u64),
+                }),
+            }],
+        });
+        let mesh3d_texture_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("mesh3d-texture-layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+        let mesh3d_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("mesh3d-pipeline-layout"),
+                bind_group_layouts: &[&mesh3d_uniform_layout, &mesh3d_texture_layout],
+                push_constant_ranges: &[],
+            });
+        let mesh3d_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("mesh3d-sampler"),
+            // Vanilla uses SamplerState.LinearWrap for Ring draws (Ring.cs:78)
+            // and LinearClamp for meshes; wrapping on both is required for the
+            // rotating fog rings (Ring.Rotate adds to UV x).
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let mesh3d_white = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mesh3d-white"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &mesh3d_white,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let mesh3d_white_view = mesh3d_white.create_view(&wgpu::TextureViewDescriptor::default());
+        let mesh3d_white_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mesh3d-white-bind-group"),
+            layout: &mesh3d_texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&mesh3d_white_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&mesh3d_sampler),
+                },
+            ],
+        });
+        // Two vanilla effects share the mesh pipeline: Texture.fx (skybox, rings)
+        // and MountainRender.fx (terrain, wall, buildings, moon, bird). Each has
+        // the three cull states used by MountainModel.cs:25-47.
+        let mesh3d_pipelines = [Shading::Texture, Shading::Mountain].map(|shading| {
+            let (vs, fs) = match shading {
+                Shading::Texture => ("vs_texture", "fs_texture"),
+                Shading::Mountain => ("vs_mountain", "fs_mountain"),
+            };
+            [
+                CullMode::None,
+                CullMode::Clockwise,
+                CullMode::CounterClockwise,
+            ]
+            .map(|cull| {
+                let (front_face, cull_mode) = match cull {
+                    // XNA CullMode names the face that is culled (MountainModel.cs:25-47).
+                    CullMode::None => (wgpu::FrontFace::Ccw, None),
+                    CullMode::Clockwise => (wgpu::FrontFace::Ccw, Some(wgpu::Face::Back)),
+                    CullMode::CounterClockwise => (wgpu::FrontFace::Cw, Some(wgpu::Face::Back)),
+                };
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(match cull {
+                        CullMode::None => "mesh3d-none",
+                        CullMode::Clockwise => "mesh3d-cw",
+                        CullMode::CounterClockwise => "mesh3d-ccw",
+                    }),
+                    layout: Some(&mesh3d_pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &mesh3d_shader,
+                        entry_point: Some(vs),
+                        compilation_options: Default::default(),
+                        buffers: &[wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<Mesh3DVertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![
+                                0 => Float32x3,
+                                1 => Float32x2,
+                                2 => Float32x3
+                            ],
+                        }],
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        strip_index_format: None,
+                        front_face,
+                        cull_mode,
+                        unclipped_depth: false,
+                        polygon_mode: wgpu::PolygonMode::Fill,
+                        conservative: false,
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth24Plus,
+                        depth_write_enabled: true,
+                        depth_compare: wgpu::CompareFunction::LessEqual,
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &mesh3d_shader,
+                        entry_point: Some(fs),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview: None,
+                    cache: None,
+                })
+            })
+        });
+        let mut textures: HashMap<u32, GpuTexture> = HashMap::new();
+        textures.insert(
+            Self::SCENE3D_TEXTURE_ID,
+            GpuTexture {
+                bind_group: scene3d_linear_bind_group,
+                size: scene3d_size,
+            },
+        );
+        textures.insert(
+            Self::SCENE3D_BLUR_TEXTURE_ID,
+            GpuTexture {
+                bind_group: blur_b_linear_bind_group,
+                size: blur_size,
+            },
+        );
         Ok(GpuRenderer {
             device,
             queue,
@@ -633,7 +1149,7 @@ impl GpuRenderer {
             uniform_bind_group,
             vertex_buffer,
             vertex_capacity,
-            textures: HashMap::new(),
+            textures,
             sampler,
             viewport: (config.width.max(1), config.height.max(1)),
             clear_color: wgpu::Color::BLACK,
@@ -648,6 +1164,28 @@ impl GpuRenderer {
             blit_tiles_buffer,
             blit_tiles_capacity,
             blit_layout: blit_bgl,
+            mesh3d_pipelines,
+            mesh3d_uniform_buffer,
+            mesh3d_uniform_bind_group,
+            mesh3d_white_bind_group,
+            meshes3d: HashMap::new(),
+            scene3d_target,
+            scene3d_view,
+            scene3d_depth,
+            blur_a_target,
+            blur_a_view,
+            blur_b_target,
+            blur_b_view,
+            linear_clamp_sampler,
+            point_clamp_sampler,
+            linear_wrap_sampler,
+            blur_pipeline,
+            blur_v_layout,
+            blur_h_layout,
+            blur_h_bind_group,
+            blur_v_bind_group,
+            blur_uniform_buffer,
+            scene3d_size,
         })
     }
 
@@ -775,6 +1313,155 @@ impl GpuRenderer {
         self.config.height = height;
         self.viewport = (width, height);
         self.surface.configure(&self.device, &self.config);
+        self.rebuild_scene3d_targets();
+    }
+
+    /// Display size of the mountain scene target (vanilla `ResetRenderTargets`,
+    /// `references/Celeste.exe.cs.d/Celeste/MountainModel.cs:179-190`): the letterboxed
+    /// view size capped at 1920x1080, reduced to at least 1x1.
+    /// Vanilla `Engine.ViewWidth/ViewHeight` letterbox size, capped at 1920x1080
+    /// (references/Celeste.exe.cs.d/Celeste/MountainModel.cs:179-190, Monocle/Engine.cs:392-419).
+    pub fn scene3d_size(viewport: (u32, u32)) -> (u32, u32) {
+        let (vw, vh) = viewport;
+        // Engine.UpdateView truncates the letterboxed view dimensions to integers
+        // (references/Celeste.exe.cs.d/Monocle/Engine.cs:392-419).
+        let scale =
+            (vw as f32 / crate::camera::BASE_WIDTH).min(vh as f32 / crate::camera::BASE_HEIGHT);
+        // MountainModel.ResetRenderTargets caps the buffer at 1920x1080 while keeping
+        // the game's 16:9 aspect ratio (it only checks the width when recreating).
+        let w = ((crate::camera::BASE_WIDTH * scale).trunc() as u32).clamp(1, 1920);
+        let h =
+            ((w as f32 / crate::camera::BASE_WIDTH) * crate::camera::BASE_HEIGHT).trunc() as u32;
+        (w, h.clamp(1, 1080))
+    }
+
+    /// Recreate the display-resolution scene target and its half-resolution blur targets.
+    fn rebuild_scene3d_targets(&mut self) {
+        let size = Self::scene3d_size(self.viewport);
+        if size == self.scene3d_size {
+            return;
+        }
+        let format = self.config.format;
+        let blur = (size.0 / 2, size.1 / 2);
+        let make_target = |label: &str, w: u32, h: u32, depth: bool| {
+            let target = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: w.max(1),
+                    height: h.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: if depth {
+                    wgpu::TextureFormat::Depth24Plus
+                } else {
+                    format
+                },
+                usage: if depth {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                } else {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                },
+                view_formats: &[],
+            });
+            let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+            (target, view)
+        };
+        let (scene3d_target, scene3d_view) = make_target("scene3d-target", size.0, size.1, false);
+        let (scene3d_depth, _) = make_target("scene3d-depth", size.0, size.1, true);
+        let (blur_a_target, blur_a_view) = make_target("scene3d-blur-a", blur.0, blur.1, false);
+        let (blur_b_target, blur_b_view) = make_target("scene3d-blur-b", blur.0, blur.1, false);
+        let sprite_layout = self.pipeline.get_bind_group_layout(1);
+        let make_sprite_bind = |label: &str, view: &wgpu::TextureView, sampler: &wgpu::Sampler| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &sprite_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            })
+        };
+        let scene3d_linear = make_sprite_bind(
+            "scene3d-linear-bind-group",
+            &scene3d_view,
+            &self.linear_clamp_sampler,
+        );
+        let blur_b_linear = make_sprite_bind(
+            "scene3d-blur-b-linear-bind-group",
+            &blur_b_view,
+            &self.linear_clamp_sampler,
+        );
+        let blur_h = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene3d-blur-h-bind-group"),
+            layout: &self.blur_h_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&scene3d_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.point_clamp_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.blur_uniform_buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                },
+            ],
+        });
+        let blur_v = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene3d-blur-v-bind-group"),
+            layout: &self.blur_v_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&blur_a_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.point_clamp_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.blur_uniform_buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                },
+            ],
+        });
+        if let Some(tex) = self.textures.get_mut(&Self::SCENE3D_TEXTURE_ID) {
+            tex.bind_group = scene3d_linear;
+            tex.size = size;
+        }
+        if let Some(tex) = self.textures.get_mut(&Self::SCENE3D_BLUR_TEXTURE_ID) {
+            tex.bind_group = blur_b_linear;
+            tex.size = blur;
+        }
+        self.scene3d_target = scene3d_target;
+        self.scene3d_view = scene3d_view;
+        self.scene3d_depth = scene3d_depth;
+        self.blur_a_target = blur_a_target;
+        self.blur_a_view = blur_a_view;
+        self.blur_b_target = blur_b_target;
+        self.blur_b_view = blur_b_view;
+        self.blur_h_bind_group = blur_h;
+        self.blur_v_bind_group = blur_v;
+        self.scene3d_size = size;
     }
 
     /// Uploads a PNG texture to the GPU and binds it to `atlas_id`.
@@ -852,7 +1539,17 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: wgpu::BindingResource::Sampler(
+                        if atlas_id == Self::SNOW_OVERLAY_TEXTURE_ID
+                            || atlas_id == Self::SNOW_OVERLAY_TEXTURE_ID + 1
+                        {
+                            &self.linear_wrap_sampler
+                        } else if atlas_id >= 0x7100_0000 || atlas_id == 0x7000_0003 {
+                            &self.linear_clamp_sampler
+                        } else {
+                            &self.sampler
+                        },
+                    ),
                 },
             ],
         });
@@ -1102,6 +1799,10 @@ impl GpuRenderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            // Engine.cs:392-419 sets the viewport to the letterboxed game rect, so every
+            // ScreenMatrix sprite (including the mountain snow overlay) clips there.
+            let (gx, gy, gw, gh) = camera.game_area(self.viewport);
+            pass.set_scissor_rect(gx, gy, gw, gh);
             let mut additive_bound = false;
             for range in batch.ranges_for(true) {
                 let Some(tex) = self.textures.get(&range.atlas) else {
@@ -1201,6 +1902,194 @@ impl GpuRenderer {
         let y1 = f32::from(sprite.y + sprite.h) / th;
         ((x0, y0), (x1, y1))
     }
+
+    /// The reserved texture id for the composited 3D scene.
+    ///
+    /// Draw a full-screen `SpriteDraw` with this atlas to place the finished 3D
+    /// image on screen, exactly like vanilla blits its mountain render target
+    /// (MountainModel.cs:404-405).
+    pub const SCENE3D_TEXTURE_ID: u32 = 0x7000_0002;
+
+    /// Reserved texture id for the blurred half-resolution copy of the 3D scene
+    /// (vanilla `blurB`, MountainModel.cs:187-190, :353).
+    pub const SCENE3D_BLUR_TEXTURE_ID: u32 = 0x7000_0004;
+
+    /// Reserved texture id for the snow overlay drawn with a LinearWrap sampler
+    /// (vanilla `HiresSnow.overlay`, HiresSnow.cs:94, :123-125).
+    pub const SNOW_OVERLAY_TEXTURE_ID: u32 = 0x7000_0005;
+
+    /// Upload a 3D mesh from an interleaved `.mesh` float stream (8 f32 per vertex).
+    /// `id` is the handle used by `Draw3D::mesh`.
+    pub fn register_mesh3d(&mut self, id: u32, stream: &[f32]) -> Result<(), RenderError> {
+        let vertices = Mesh3DVertex::from_stream(stream);
+        if vertices.is_empty() {
+            return Ok(());
+        }
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh3d-vertices"),
+            size: (vertices.len() * std::mem::size_of::<Mesh3DVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue
+            .write_buffer(&buffer, 0, bytemuck::cast_slice(&vertices));
+        self.meshes3d.insert(
+            id,
+            Mesh3DResource {
+                vertex_buffer: buffer,
+                vertex_count: vertices.len() as u32,
+            },
+        );
+        Ok(())
+    }
+
+    /// Render a list of 3D draws into the scene target with a depth buffer.
+    ///
+    /// Vanilla uses HiDef + `Depth24Stencil8` (references/Celeste.exe.cs.d/Monocle/Engine.cs:116-118);
+    /// this pass uses a `depth24plus` attachment, a perspective `WorldViewProj`
+    /// uniform and per-cull-mode rasterizer states (MountainModel.cs:279-302).
+    /// The resulting image is available as `Self::SCENE3D_TEXTURE_ID`.
+    pub fn render_scene3d(&mut self, draws: &[Draw3D]) -> Result<(), RenderError> {
+        if draws.is_empty() {
+            return Ok(());
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("scene3d-encoder"),
+            });
+        let depth_view = self
+            .scene3d_depth
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene3d-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.scene3d_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            for (index, draw) in draws.iter().enumerate() {
+                if index >= 512 {
+                    break;
+                }
+                let mesh = self
+                    .meshes3d
+                    .get(&draw.mesh)
+                    .ok_or(RenderError::Mesh3DNotFound { id: draw.mesh })?;
+                // XNA row-vector convention: clip = p * WVP. Uploading the
+                // row-major matrix bytes directly makes WGSL read it as its
+                // transpose (mat4x4 is column-major in memory), so
+                // W * p == p * WVP holds without an explicit transpose.
+                let uniform = MeshUniform {
+                    wvp: draw.wvp,
+                    tint: draw.tint,
+                    fog: draw.fog,
+                };
+                let offset = (index as u64) * MESH_UNIFORM_STRIDE;
+                self.queue.write_buffer(
+                    &self.mesh3d_uniform_buffer,
+                    offset,
+                    bytemuck::bytes_of(&uniform),
+                );
+                pass.set_bind_group(0, &self.mesh3d_uniform_bind_group, &[offset as u32]);
+                pass.set_pipeline(&self.mesh3d_pipelines[draw.shading.index()][draw.cull.index()]);
+                let bind = match draw.texture {
+                    Some(id) => self
+                        .textures
+                        .get(&id)
+                        .ok_or(RenderError::TextureNotFound { id })?
+                        .bind_group
+                        .clone(),
+                    None => self.mesh3d_white_bind_group.clone(),
+                };
+                pass.set_bind_group(1, &bind, &[]);
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.draw(0..mesh.vertex_count, 0..1);
+            }
+        }
+        // Vanilla GaussianBlur.Blur(buffer, blurA, blurB, 0.75f, clear: true, Samples.Five)
+        // (references/Celeste.exe.cs.d/Celeste/MountainModel.cs:353,
+        // references/Celeste.exe.cs.d/Celeste/GaussianBlur.cs:25-52).
+        // Pass 1: horizontal 5-tap into blurA (half resolution, PointClamp).
+        // Pass 2: vertical 5-tap into blurB (fade 0.75).
+        let blur_step = [1.0 / (self.blur_a_view_width() as f32), 0.0, 0.75, 0.0];
+        self.queue.write_buffer(
+            &self.blur_uniform_buffer,
+            0,
+            bytemuck::cast_slice(&blur_step),
+        );
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene3d-blur-h-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.blur_a_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.blur_pipeline);
+            pass.set_bind_group(0, &self.blur_h_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        let blur_step = [
+            0.0,
+            1.0 / (self.scene3d_size.1 / 2).max(1) as f32,
+            0.75,
+            0.0,
+        ];
+        self.queue.write_buffer(
+            &self.blur_uniform_buffer,
+            0,
+            bytemuck::cast_slice(&blur_step),
+        );
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene3d-blur-v-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.blur_b_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.blur_pipeline);
+            pass.set_bind_group(0, &self.blur_v_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit(std::iter::once(encoder.finish()));
+        Ok(())
+    }
+
+    /// Width of the half-resolution blur pass A target.
+    fn blur_a_view_width(&self) -> u32 {
+        (self.scene3d_size.0 / 2).max(1)
+    }
 }
 
 /// Blit shader: sample the 320x180 world target into the letterboxed game rect.
@@ -1246,8 +2135,6 @@ fn vs_blit(@builtin(vertex_index) index: u32) -> BlitOut {
     out.uv = vec2<f32>((p.x + 1.0) * 0.5, 1.0 - (p.y + 1.0) * 0.5);
     return out;
 }
-
-// Lighting: the darkness layer and the light sources, evaluated per pixel.
 //
 // This replaces vanilla's rasterised 320x180 light buffer
 // (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:179-217) with the same maths
@@ -1408,6 +2295,54 @@ fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Separable 5-tap Gaussian blur with radial fade
+/// (references/Celeste.exe.cs.d/Celeste/GaussianBlur.cs:25-52,
+/// CelesteEffects/GaussianBlur.fx PS_GaussianBlur_5).
+/// The fade term `lerp(color, 0, (1 - length(uv - 0.5)) * fade)` is applied on both
+/// passes, matching vanilla's shader on both the horizontal and vertical directions.
+const BLUR_WGSL: &str = r#"
+struct BlurOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+struct BlurParams {
+    step: vec2<f32>,
+    fade: f32,
+    _pad: f32,
+};
+@group(0) @binding(0) var t_source: texture_2d<f32>;
+@group(0) @binding(1) var s_source: sampler;
+@group(0) @binding(2) var<uniform> u_params: BlurParams;
+
+@vertex
+fn vs_blur(@builtin(vertex_index) index: u32) -> BlurOut {
+    var positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    var out: BlurOut;
+    let p = positions[index];
+    out.clip_position = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>((p.x + 1.0) * 0.5, 1.0 - (p.y + 1.0) * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_blur(in: BlurOut) -> @location(0) vec4<f32> {
+    let s = u_params.step;
+    let uv = in.uv;
+    var color = textureSample(t_source, s_source, uv - s * 4.0) * 0.15;
+    color += textureSample(t_source, s_source, uv - s * 2.0) * 0.20;
+    color += textureSample(t_source, s_source, uv) * 0.30;
+    color += textureSample(t_source, s_source, uv + s * 2.0) * 0.20;
+    color += textureSample(t_source, s_source, uv + s * 4.0) * 0.15;
+    let fade_amount = clamp((1.0 - length(uv - vec2<f32>(0.5, 0.5))) * u_params.fade, 0.0, 1.0);
+    return mix(color, vec4<f32>(0.0, 0.0, 0.0, 0.0), fade_amount);
+}
+"#;
+
 /// Sprite shader.
 ///
 /// Vertex coordinates are already transformed to NDC on the CPU side
@@ -1560,6 +2495,83 @@ fn unpack_rows(
     }
     out
 }
+
+/// HiDef 3D mesh shaders: the two vanilla effects used by the mountain.
+///
+/// - `vs_texture`/`fs_texture` port `Texture.fx` (Skybox.cs:53-66, Ring.cs:74-98):
+///   World transform, sample * vertex color, no flip, no fog.
+/// - `vs_mountain`/`fs_mountain` port `MountainRender.fx` PS_Single + PS_Mountain:
+///   v-flipped sample, xz-distance fog, opaque alpha, no lighting.
+///
+/// The WVP is uploaded row-major; WGSL reads a `mat4x4` column-major, so
+/// `wvp * p` equals the XNA `p * WVP` without an explicit transpose.
+const MESH3D_WGSL: &str = r#"
+struct MeshUniform {
+    wvp: mat4x4<f32>,
+    tint: vec4<f32>,
+    fog: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u_mesh: MeshUniform;
+@group(1) @binding(0) var t_diffuse: texture_2d<f32>;
+@group(1) @binding(1) var s_diffuse: sampler;
+
+struct MeshIn {
+    @location(0) position: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) normal: vec3<f32>,
+};
+
+struct TexOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+struct MountainOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) object_position: vec3<f32>,
+};
+
+// Texture.fx VS: position = mul(position, World), uv passthrough.
+@vertex
+fn vs_texture(in: MeshIn) -> TexOut {
+    var out: TexOut;
+    out.clip_position = u_mesh.wvp * vec4<f32>(in.position, 1.0);
+    out.uv = in.uv;
+    return out;
+}
+
+// Texture.fx PS: SAMPLE_TEXTURE(source, uv) * color (Texture.fx:32).
+// FNA AlphaBlend is One/InverseSourceAlpha (FNA BlendState.cs:7), so the
+// decoded texture must already be premultiplied and the vertex colour is a
+// straight RGBA multiplier (XNA Color * float scales all four channels).
+@fragment
+fn fs_texture(in: TexOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(t_diffuse, s_diffuse, in.uv);
+    return vec4<f32>(texel.rgb * u_mesh.tint.rgb, texel.a * u_mesh.tint.a);
+}
+
+// MountainRender.fx VS_Mountain: clip = mul(position, WorldViewProj), with the
+// object-space position passed through for the fog factor.
+@vertex
+fn vs_mountain(in: MeshIn) -> MountainOut {
+    var out: MountainOut;
+    out.clip_position = u_mesh.wvp * vec4<f32>(in.position, 1.0);
+    out.uv = in.uv;
+    out.object_position = in.position;
+    return out;
+}
+
+// MountainRender.fx PS_Single + PS_Mountain: sample with v flipped, blend to
+// the fog colour by object-space xz distance, always opaque.
+@fragment
+fn fs_mountain(in: MountainOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(t_diffuse, s_diffuse, vec2<f32>(in.uv.x, 1.0 - in.uv.y));
+    let d = clamp((length(in.object_position.xz) / 18.0 - 0.25) / 0.75, 0.0, 1.0);
+    return vec4<f32>(mix(texel.rgb, u_mesh.fog.rgb, d), 1.0);
+}
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -1718,7 +2730,7 @@ mod tests {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -1728,5 +2740,236 @@ mod tests {
             let error = block_on(device.pop_error_scope());
             assert!(error.is_none(), "{entry_point} failed: {error:?}");
         }
+    }
+
+    /// Validate WGSL syntax without a GPU adapter (naga parses it).
+    #[test]
+    fn mesh3d_wgsl_parses() {
+        let module =
+            wgpu::naga::front::wgsl::parse_str(MESH3D_WGSL).expect("MESH3D_WGSL must parse");
+        let info = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("MESH3D_WGSL must validate");
+        let _ = info;
+    }
+    /// The 3D mesh shader must compile for all three rasterizer states.
+    #[test]
+    fn mesh3d_shader_compiles() {
+        let instance = new_instance();
+        let Some(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })) else {
+            eprintln!("no wgpu adapter available; skipping 3D shader validation");
+            return;
+        };
+        let (device, _queue) = block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some("releste-mesh3d-shader-check"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::downlevel_defaults(),
+                memory_hints: wgpu::MemoryHints::Performance,
+            },
+            None,
+        ))
+        .expect("request device");
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh3d-shader"),
+            source: wgpu::ShaderSource::Wgsl(MESH3D_WGSL.into()),
+        });
+        let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mesh3d-uniform-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: NonZeroU64::new(std::mem::size_of::<MeshUniform>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mesh3d-texture-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh3d-pipeline-layout"),
+            bind_group_layouts: &[&uniform_layout, &texture_layout],
+            push_constant_ranges: &[],
+        });
+        for ((vs, fs), (front_face, cull_mode)) in
+            [("vs_texture", "fs_texture"), ("vs_mountain", "fs_mountain")]
+                .into_iter()
+                .flat_map(|shader_entries| {
+                    [
+                        (wgpu::FrontFace::Ccw, None),
+                        (wgpu::FrontFace::Cw, Some(wgpu::Face::Back)),
+                        (wgpu::FrontFace::Ccw, Some(wgpu::Face::Back)),
+                    ]
+                    .map(move |cull| (shader_entries, cull))
+                })
+        {
+            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let _pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mesh3d-test"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: &[wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Mesh3DVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3,
+                            1 => Float32x2,
+                            2 => Float32x3
+                        ],
+                    }],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face,
+                    cull_mode,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24Plus,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview: None,
+                cache: None,
+            });
+            let error = block_on(device.pop_error_scope());
+            assert!(error.is_none(), "mesh3d pipeline failed: {error:?}");
+        }
+    }
+
+    #[test]
+    fn blur_wgsl_compiles() {
+        let instance = new_instance();
+        let Some(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })) else {
+            eprintln!("no wgpu adapter available; skipping blur shader validation");
+            return;
+        };
+        let (device, _queue) = block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some("blur-shader-check"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::downlevel_defaults(),
+                memory_hints: wgpu::MemoryHints::Performance,
+            },
+            None,
+        ))
+        .expect("request device");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("blur-shader"),
+            source: wgpu::ShaderSource::Wgsl(BLUR_WGSL.into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blur-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(16),
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("blur-pipeline-layout"),
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let _ = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blur-test"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_blur"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_blur"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache: None,
+        });
     }
 }

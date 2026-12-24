@@ -37,7 +37,8 @@ pub struct SpriteDraw {
     pub flip_x: bool,
     /// Vertical flip.
     pub flip_y: bool,
-    /// Draw with additive blending (`src + dst`) instead of premultiplied alpha.
+    /// Draw with additive blending (`src * src_alpha + dst`, XNA `BlendState.Additive`)
+    /// instead of premultiplied alpha.
     pub additive: bool,
     /// Whether `position`/`size` are base screen pixels rather than world units.
     ///
@@ -51,6 +52,13 @@ pub struct SpriteDraw {
     /// scale)`: the vanilla `Draw.Line` is exactly a "rotated 1px-tall horizontal bar"
     /// (`references/Celeste.exe.cs.d/Monocle/Draw.cs:40-58`), and the engine uses it to draw `Wire`.
     pub rotation: f32,
+    /// Rotation pivot from the top-left corner, in the same units as `size`.
+    ///
+    /// Vanilla `MTexture.DrawCentered` passes `origin = Center - DrawOffset`
+    /// (`references/Celeste.exe.cs.d/Monocle/MTexture.cs:236-244`), so the sprite rotates
+    /// around its frame centre rather than the top-left corner. `0, 0` keeps the old
+    /// top-left pivot used by `Draw.Line`.
+    pub origin: Vec2,
 }
 
 impl SpriteDraw {
@@ -69,6 +77,7 @@ impl SpriteDraw {
             additive: false,
             screen: false,
             rotation: 0.0,
+            origin: Vec2::ZERO,
         }
     }
 
@@ -96,7 +105,8 @@ impl SpriteDraw {
         self
     }
 
-    /// Uses additive blending (`src + dst`) instead of premultiplied alpha.
+    /// Uses additive blending (`src * src_alpha + dst`, XNA `BlendState.Additive`)
+    /// instead of premultiplied alpha.
     pub fn with_additive(mut self, additive: bool) -> Self {
         self.additive = additive;
         self
@@ -111,6 +121,12 @@ impl SpriteDraw {
     /// Rotates about `position` (radians; screen coordinates have y down, so positive is clockwise).
     pub fn with_rotation(mut self, rotation: f32) -> Self {
         self.rotation = rotation;
+        self
+    }
+
+    /// Sets the rotation pivot from the top-left corner, in the same units as `size`.
+    pub fn with_origin(mut self, origin: Vec2) -> Self {
+        self.origin = origin;
         self
     }
 }
@@ -338,16 +354,20 @@ impl SpriteBatch {
                     },
                 ]
             } else {
-                // Rotation: first rotate the four corners about the top-left corner
-                // in world coordinates (y down, clockwise positive), then project each
-                // one to NDC -- the camera only applies a uniform scale, so the
-                // rotation angle is unaffected by the aspect ratio.
+                // Rotation: first rotate the four corners about \`d.origin\` (sprite pixels
+                // from the top-left; \`0, 0\` is the old top-left pivot) in world coordinates
+                // (y down, clockwise positive), then project each one to NDC -- the camera only
+                // applies a uniform scale, so the rotation angle is unaffected by the aspect
+                // ratio. Vanilla \`MTexture.DrawCentered\` pivots on
+                // \`Center - DrawOffset\` (references/Celeste.exe.cs.d/Monocle/MTexture.cs:236-244).
                 let (sin, cos) = d.rotation.sin_cos();
                 let w = d.size.x.to_f32();
                 let h = d.size.y.to_f32();
+                let pivot = d.position + d.origin;
                 let corner = |lx: f32, ly: f32| -> SpriteVertex {
-                    let (rx, ry) = (lx * cos - ly * sin, lx * sin + ly * cos);
-                    let (x, y) = point_to_ndc(d.position + Vec2::from_f32s(rx, ry));
+                    let (dx, dy) = (lx - d.origin.x.to_f32(), ly - d.origin.y.to_f32());
+                    let (rx, ry) = (dx * cos - dy * sin, dx * sin + dy * cos);
+                    let (x, y) = point_to_ndc(pivot + Vec2::from_f32s(rx, ry));
                     SpriteVertex {
                         position: [x, y],
                         uv: [u0, v0],
@@ -713,6 +733,48 @@ mod tests {
         assert_eq!(tr.uv, [1.0, 0.0]);
         assert_eq!(v[0].uv, [0.0, 1.0]); // bl
         assert_eq!(v[1].uv, [1.0, 1.0]); // br
+    }
+
+    #[test]
+    fn rotation_pivots_around_origin_in_sprite_pixels() {
+        let mut b = SpriteBatch::new(8);
+        b.begin();
+        // A 10x10 quad whose origin is its centre: a 90 deg rotation must keep the
+        // centre fixed and move the corners around it (MTexture.DrawCentered).
+        b.push(
+            SpriteDraw::new(
+                0,
+                Vec2::from_f32s(0.0, 0.0),
+                Vec2::from_f32s(10.0, 10.0),
+                ((0.0, 0.0), (1.0, 1.0)),
+            )
+            .with_rotation(std::f32::consts::FRAC_PI_2)
+            .with_origin(Vec2::from_f32s(5.0, 5.0)),
+        )
+        .unwrap();
+        let cam = Camera::new();
+        let v = b.vertices(&cam, (320, 180));
+        // After a 90 deg clockwise turn about the centre (5,5), the original
+        // top-left (0,0) maps to (10,0) and the original top-right (10,0) maps to
+        // (10,10) in sprite pixels.
+        let (x0, y0) = cam.world_to_ndc(Vec2::from_f32s(10.0, 0.0), (320, 180));
+        let (x1, y1) = cam.world_to_ndc(Vec2::from_f32s(10.0, 10.0), (320, 180));
+        let tl = v[2];
+        let tr = v[5];
+        assert!(
+            (tl.position[0] - x0).abs() < 1e-5 && (tl.position[1] - y0).abs() < 1e-5,
+            "rotated top-left {:?} should land on (10,0) NDC=({},{})",
+            tl.position,
+            x0,
+            y0
+        );
+        assert!(
+            (tr.position[0] - x1).abs() < 1e-5 && (tr.position[1] - y1).abs() < 1e-5,
+            "rotated top-right {:?} should land on (10,10) NDC=({},{})",
+            tr.position,
+            x1,
+            y1
+        );
     }
 
     #[test]

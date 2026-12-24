@@ -37,6 +37,11 @@ impl MainMenu {
         menu.add(Item::header("releste"));
         menu.add(Item::button("start", Some(Action::Start)));
         menu.add(Item::button("level select", Some(Action::LevelSelect)));
+        // Vanilla lists the PICO-8 console between the climb button and options
+        // (`references/Celeste.exe.cs.d/Celeste/OuiMainMenu.cs:82-87`). The engine
+        // always shows it: the console is a first-class built-in, not a save unlock.
+        menu.add(Item::button("pico-8", Some(Action::Pico8)));
+        menu.add(Item::button("mountain", Some(Action::Mountain)));
         menu.add(Item::sub_menu("options", pause::options_menu(invincible)));
         menu.add(Item::button("save and quit", Some(Action::SaveQuit)));
         menu.add(Item::button("exit", Some(Action::Quit)));
@@ -167,13 +172,38 @@ mod tests {
     fn options_opens_the_options_sub_menu() {
         let menu = MainMenu::new(false);
         let mut surface = menu;
-        // The options row is index 3; the start row starts at index 1.
-        for _ in 0..2 {
+        // The options row is index 5; the start row starts at index 1.
+        for _ in 0..4 {
             surface.down();
         }
         let outcome = surface.confirm().expect("options row fires");
         assert!(outcome.opened.is_some());
         assert!(surface.escape());
+    }
+
+    #[test]
+    fn pico8_row_launches_the_console() {
+        let menu = MainMenu::new(false);
+        let mut surface = menu;
+        // The pico-8 row is index 3, right after start and level select.
+        for _ in 0..2 {
+            surface.down();
+        }
+        let outcome = surface.confirm().expect("pico-8 row fires");
+        assert_eq!(outcome.action, Some(Action::Pico8));
+        assert!(outcome.opened.is_none());
+    }
+
+    #[test]
+    fn mountain_row_launches_the_mountain() {
+        let menu = MainMenu::new(false);
+        let mut surface = menu;
+        // The mountain row is index 4, right after pico-8.
+        for _ in 0..3 {
+            surface.down();
+        }
+        let outcome = surface.confirm().expect("mountain row fires");
+        assert_eq!(outcome.action, Some(Action::Mountain));
     }
 
     #[test]

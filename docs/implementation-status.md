@@ -150,14 +150,35 @@ only calls `PluginHost::tick` and counts what is loaded (`crates/game/src/servic
 | `unload` + fiber/scope preemption | host-supported | No gameplay consumer observes an epoch change yet. |
 | Entity schemas, editor panels, render hooks, audio hooks | **no** | No ABI exists; a plugin cannot draw, mix, or read input. |
 
-The `plugins-src/pico8-shell/` cdylib is loaded eagerly and publishes a `pico8-shell`
-service holding the PICO-8 shell presentation data: 128x128 framebuffer, 16-colour
-palette, sprite/tilemap/font layout, boot frame markers and the unlocked-splash
-timing, each cited to `references/Celeste.exe.cs.d/Celeste/Pico8/Emulator.cs`,
-`.../UnlockedPico8Message.cs` and `.../PicoConsole.cs`. **Not consumed yet:** no
-game code resolves the service; the render/input ABI does not exist, so the actual
-draw calls and the Celeste Classic logic port are separate tasks. The `pico`
-console command is still the stub at `crates/game/src/console.rs:1451`.
+The PICO-8 virtual console is now a built-in (`crates/game/src/pico8/`), not a plugin
+service: a 128x128 palette-index framebuffer and the vanilla draw primitives
+(`draw.rs`), a faithful port of the Celeste Classic game logic (`classic.rs`), and
+the emulator loop, boot sequence, pause menu and input routing (`emulator.rs`).
+It is launched from the main menu's `pico-8` row, the `pico [x] [y]` debug
+console command, and by grabbing the in-world cabinet in 3-CelestialResort
+(`PicoConsole`). The `plugins-src/pico8-shell/` cdylib still publishes its
+shell presentation data, but the game no longer depends on it; the render/input
+ABI remains absent, so plugins still cannot draw or mix audio.
+
+The 3D mountain view is a built-in (`crates/game/src/mountain/`), ported from vanilla
+`MountainRenderer` / `MountainModel` (`references/Celeste.exe.cs.d/Celeste/Mountain*.cs`).
+The wgpu renderer has a depth24plus mesh pipeline (`crates/render/src/gpu.rs`,
+`mesh3d.rs`): the mountain renders into a depth-enabled scene target at the game-area
+display resolution (`MountainModel.ResetRenderTargets`), a 5-tap separable Gaussian blur
+(`Samples.Five`, fade 0.75) runs over half-resolution targets, and the HUD pass
+composites the sharp buffer and blur, then `HiresSnow` additive snowflakes plus the
+scrolling additive overlay and the vignette, all clipped to the game area. The mesh
+shaders, FNA blend states (including `Additive` = SourceAlpha/One), ring/skybox tints
+and snow overlay use the vanilla equations and colour values; the remaining brightness
+and framing difference from `references/1-MainMenu.png` is the orbit phase / state
+shown in that still, not a live pipeline gap. The port
+also covers the camera presets, orbit animation, four fog/terrain states with
+`easeState` blending, skybox, core wall, buildings, fog rings, the space star layers
+and the moon/bird transforms. Meshes are converted from the vanilla OBJ files at build
+time by `releste-content-pipeline --mesh-out` into engine-native `.mesh` files under
+`resources/Gameplay/mountain/`; the runtime never parses `.obj`. Textures are decoded
+from the engine-native pixel-RLE `.data` files. It is launched from the main menu's
+`mountain` row or the `mountain` debug console command.
 
 ### What is hardwired instead
 

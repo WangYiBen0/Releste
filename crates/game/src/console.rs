@@ -245,7 +245,13 @@ pub const COMMANDS: &[Command] = &[
         name: "pico",
         summary: "plays pico-8 game, optional room skip (x/y)",
         usage: "[x] [y]",
-        supported: false,
+        supported: true,
+    },
+    Command {
+        name: "mountain",
+        summary: "opens the 3D mountain view",
+        usage: "",
+        supported: true,
     },
     Command {
         name: "colorgrading",
@@ -590,6 +596,11 @@ pub struct Action {
     pub query_languages: bool,
     /// `dialog`: open the dialog debugger (`references/Celeste.exe.cs.d/Celeste/Commands.cs:458-462`).
     pub query_dialog: bool,
+    /// `pico`: launch the PICO-8 minigame with an optional room skip
+    /// (`references/Celeste.exe.cs.d/Celeste/Commands.cs:600-615`).
+    pub pico: Option<Option<(i32, i32)>>,
+    /// `mountain`: open the 3D mountain view.
+    pub mountain: bool,
 }
 
 /// The outcome of one submitted line: what to print and what to do about it.
@@ -1192,6 +1203,30 @@ impl Console {
                 },
             },
             // ---- Vanilla commands the engine can run ------------------------------------
+            // `pico`: launch the PICO-8 minigame, optionally skipping to a room
+            // (`references/Celeste.exe.cs.d/Celeste/Commands.cs:600-615`).
+            "pico" => {
+                let level = match (args.first(), args.get(1)) {
+                    (Some(x), Some(y)) => match (x.parse::<i32>(), y.parse::<i32>()) {
+                        (Ok(x), Ok(y)) => Some((x, y)),
+                        _ => {
+                            outcome.ok = false;
+                            outcome.output = format!("usage: pico {}", spec.usage);
+                            None
+                        }
+                    },
+                    _ => None,
+                };
+                if outcome.ok {
+                    outcome.action.pico = Some(level);
+                    outcome.output = "launching pico-8".into();
+                }
+            }
+            // `mountain`: open the 3D mountain view (Releste command).
+            "mountain" => {
+                outcome.action.mountain = true;
+                outcome.output = "launching mountain".into();
+            }
             // `Engine.TimeRate` (`references/Celeste.exe.cs.d/Celeste/Commands.cs:470-474`).
             "time" => match args.first() {
                 None => {
@@ -1448,7 +1483,6 @@ fn unsupported_reason(name: &str) -> &'static str {
         "blackhole_strength" => "black holes are not implemented",
         "wipes" => "screen wipes are not implemented",
         "leaf" => "the leaf minigame is not implemented",
-        "pico" => "the pico-8 minigame is not implemented",
         "ow_reflection_fall" | "ref_fall" => "the reflection fall cutscene is not implemented",
         "detailed_levels" => "detailed level metadata is not converted",
         "logsession" => "session logging is not implemented",
@@ -1883,6 +1917,8 @@ mod tests {
                     | "check_all_languages"
                     | "check_language"
                     | "dialog"
+                    | "pico"
+                    | "mountain"
             ) {
                 assert!(spec.supported, "{} must be marked supported", spec.name);
             }

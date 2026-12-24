@@ -22,7 +22,7 @@ use winit::platform::x11::EventLoopBuilderExtX11 as _;
 use winit::window::{Window, WindowId};
 
 use crate::paths::Paths;
-use crate::player::Input;
+use crate::player::{Input, PLAYER_H_PX, PLAYER_W_PX};
 use crate::save::SaveManager;
 use crate::service::{GameService, boot_audio, boot_plugins, watch_maps};
 use crate::session::Session;
@@ -73,6 +73,8 @@ pub struct GameApp {
     rendered: u64,
     /// Open the `~` debug overlay as soon as the service exists (`--debug-overlay`).
     debug_overlay_at_boot: bool,
+    /// Open the 3D mountain view as soon as the service exists (`--mountain`).
+    mountain_at_boot: bool,
     /// Interactive debug console; it owns its input and output history.
     console: crate::console::Console,
     /// A fatal error accumulated during asynchronous phases such as screenshots; propagated by `run` after the event loop ends.
@@ -92,6 +94,14 @@ pub struct GameApp {
     save: SaveManager,
     /// The map currently loaded, recorded in the save as the last map played.
     map_name: String,
+    /// The Celeste PICO-8 virtual console, launched by the `pico` command.
+    pico8: Option<crate::pico8::Pico8Session>,
+    /// The 3D mountain view, launched by the `mountain` command or the main menu.
+    mountain: Option<crate::mountain::MountainSession>,
+    /// Physical keys currently held, used by the PICO-8 console for edge detection.
+    down_keys: std::collections::HashSet<KeyCode>,
+    /// Grab key held on the previous tick, for in-world PICO-8 console edge detection.
+    prev_grab: bool,
 }
 
 impl GameApp {
@@ -143,6 +153,7 @@ impl GameApp {
             screenshot_saved: false,
             rendered: 0,
             debug_overlay_at_boot: false,
+            mountain_at_boot: false,
             console: crate::console::Console::new(),
             fatal: None,
             modifiers: ModifiersState::default(),
@@ -151,6 +162,10 @@ impl GameApp {
             capture_writer: None,
             ui: crate::ui::UiStack::new(),
             save,
+            pico8: None,
+            mountain: None,
+            down_keys: std::collections::HashSet::new(),
+            prev_grab: false,
         }
     }
 
@@ -165,6 +180,12 @@ impl GameApp {
         if open {
             self.console.toggle();
         }
+        self
+    }
+
+    /// Open the 3D mountain view immediately (`--mountain`).
+    pub fn with_mountain(mut self, open: bool) -> Self {
+        self.mountain_at_boot = open;
         self
     }
 
@@ -276,6 +297,11 @@ impl GameApp {
             self.settings.invincible,
         )));
         self.set_paused(true);
+        if self.mountain_at_boot
+            && let Err(e) = self.launch_mountain()
+        {
+            warn!(error = %format!("{e:#}"), "failed to launch the mountain view");
+        }
     }
 
     /// Create the wgpu device. `pollster` is not pulled in (AGENTS.md 4.8).
@@ -301,6 +327,22 @@ impl GameApp {
             return;
         };
         let down = event.state == ElementState::Pressed;
+        if down {
+            self.down_keys.insert(code);
+        } else {
+            self.down_keys.remove(&code);
+        }
+        // The PICO-8 console owns the keyboard while active (its own boot/pause/game
+        // input), so the engine's normal menu/pause/gameplay keys are suppressed.
+        if self.pico8.is_some() {
+            if let KeyCode::Backquote = code {
+                // Keep `~` as the escape hatch for debug commands.
+                if down {
+                    self.console.toggle();
+                }
+            }
+            return;
+        }
         // Key bindings = the resolved config file (absent means vanilla defaults: arrow keys move, C jumps --
         // `SetDefaultKeyboardControls`, references/Celeste.exe.cs.d/Celeste/Settings.cs:182-231;
         // `TranslateKeys` references/Celeste.exe.cs.d/Celeste/Settings.cs:288's physical-key semantics = winit `PhysicalKey`).
@@ -545,6 +587,21 @@ impl GameApp {
                 info!("starting the current map");
                 self.close_pause();
             }
+            Some(crate::ui::textmenu::Action::Pico8) => {
+                // Vanilla unlocks this row after the resort console is interacted
+                // with (`Settings.Pico8OnMainMenu`, `OuiMainMenu.OnPico8`); the
+                // engine always shows it, so it opens the console directly.
+                info!("launching the pico-8 console from the main menu");
+                if let Err(error) = self.launch_pico(None) {
+                    warn!(%error, "failed to launch the pico-8 console");
+                }
+            }
+            Some(crate::ui::textmenu::Action::Mountain) => {
+                info!("launching the mountain view from the main menu");
+                if let Err(error) = self.launch_mountain() {
+                    warn!(%error, "failed to launch the mountain view");
+                }
+            }
             Some(crate::ui::textmenu::Action::LevelSelect) => {
                 self.ui
                     .push(Box::new(crate::ui::level_select::LevelSelect::new(
@@ -680,6 +737,24 @@ impl GameApp {
     fn apply_console_action(&mut self, action: crate::console::Action) -> String {
         debug!(?action, "console action applied");
         let mut lines: Vec<String> = Vec::new();
+        if let Some(level) = action.pico {
+            match self.launch_pico(level) {
+                Ok(()) => lines.push("pico-8 cartridge loaded".into()),
+                Err(e) => {
+                    warn!(error = %format!("{e:#}"), "failed to launch pico-8");
+                    lines.push(format!("failed to launch pico-8: {e:#}"));
+                }
+            }
+        }
+        if action.mountain {
+            match self.launch_mountain() {
+                Ok(()) => lines.push("mountain view opened".into()),
+                Err(e) => {
+                    warn!(error = %format!("{e:#}"), "failed to launch mountain");
+                    lines.push(format!("failed to launch mountain: {e:#}"));
+                }
+            }
+        }
         if let Some(on) = action.overlay
             && let Some(service) = self.service_mut()
         {
@@ -774,6 +849,49 @@ impl GameApp {
             self.exit_requested = true;
         }
         lines.join("\n")
+    }
+
+    /// Launch the PICO-8 virtual console from the `pico` command.
+    /// Uses a cloned audio manager so the console does not have to borrow the
+    /// simulation-owned `GameService` (the native backend shares its state).
+    fn launch_pico(&mut self, level: Option<(i32, i32)>) -> anyhow::Result<()> {
+        let Some(kernel) = self.kernel.as_ref() else {
+            anyhow::bail!("window is not ready");
+        };
+        let service = kernel
+            .resolve::<GameService>()
+            .ok_or_else(|| anyhow::anyhow!("game service is gone"))?;
+        let audio = service
+            .audio
+            .as_ref()
+            .map(|_| releste_audio::AudioManager::new(Box::new(releste_audio::NullBackend::new())));
+        let session = crate::pico8::Pico8Session::new(
+            &service.session.atlas,
+            level,
+            audio,
+            false,
+            self.settings.screen_shake,
+        )?;
+        let _ = service;
+        self.pico8 = Some(session);
+        self.console.set_open(false);
+        Ok(())
+    }
+
+    /// Launch the 3D mountain view from the `mountain` command or the main menu.
+    fn launch_mountain(&mut self) -> anyhow::Result<()> {
+        // The meshes live at <root>/mountain/*.mesh and the textures at
+        // <root>/atlas/Mountain/Mountain/*.data, so the resource root is the
+        // parent of the atlas directory (resources/<namespace>).
+        let resource_root = self
+            .paths
+            .atlas_dir()
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("atlas directory has no parent"))?;
+        let session = crate::mountain::MountainSession::new(resource_root)?;
+        self.mountain = Some(session);
+        self.console.set_open(false);
+        Ok(())
     }
 
     /// The dialog directory (`resources/<namespace>/dialog`).
@@ -1080,6 +1198,27 @@ impl GameApp {
     /// Fixed-step advance.
     fn tick(&mut self) {
         self.poll_settings();
+        // The 3D mountain view owns its own loop while active.
+        if let Some(mountain) = self.mountain.as_mut() {
+            let down: Vec<KeyCode> = self.down_keys.iter().copied().collect();
+            mountain.tick(&self.keys, &down);
+            if mountain.leaving {
+                self.mountain = None;
+                self.keys = Input::default();
+            }
+            return;
+        }
+        // The PICO-8 console owns its own game loop while active.
+        if let Some(pico) = self.pico8.as_mut() {
+            let down: Vec<KeyCode> = self.down_keys.iter().copied().collect();
+            pico.tick(&self.keys, &down);
+            if pico.leaving {
+                pico.leave();
+                self.pico8 = None;
+                self.keys = Input::default();
+            }
+            return;
+        }
         let now = Instant::now();
         let mut wall = now.duration_since(self.last);
         self.last = now;
@@ -1104,6 +1243,42 @@ impl GameApp {
             }
         }
         // Input is written into the service before the tick, ensuring this frame's tick uses the latest keys.
+        // In-world PICO-8 console: the vanilla cabinet sits in 3-CelestialResort
+        // and swaps to the emulator when the player talks to it (a grab press
+        // within the `TalkComponent` rect, `references/Celeste.exe.cs.d/Celeste/PicoConsole.cs:96-112`).
+        // The engine has no talk component, so a grab press while the player
+        // overlaps the cabinet's interaction box is the equivalent trigger.
+        // This is checked before the kernel borrow below so `launch_pico` can
+        // mutably borrow `self` (creating the emulator session).
+        let grab_pressed = self.keys.grab && !self.prev_grab;
+        self.prev_grab = self.keys.grab;
+        let mut launch_pico = false;
+        if grab_pressed
+            && self.pico8.is_none()
+            && let Some(kernel) = self.kernel.as_ref()
+            && let Some(service) = kernel.resolve::<GameService>()
+        {
+            let (px, py) = service.player.pos.to_f32s();
+            let room = service.session.room_at(service.player.pos);
+            if let Some(console) = room.entities.iter().find(|e| e.kind == "picoconsole") {
+                let cx = room.bounds.x + console.x;
+                let cy = room.bounds.y + console.y;
+                // TalkComponent is (-12,-8,24,8) anchored at (0,-24)
+                // (`PicoConsole.cs:21`): x in [cx-12,cx+12], y in [cy-32,cy-16].
+                if (px - cx).abs() <= 12.0 + PLAYER_W_PX as f32 * 0.5
+                    && (py - cy) <= -16.0 + PLAYER_H_PX as f32
+                    && (py - cy) >= -32.0 - PLAYER_H_PX as f32
+                {
+                    launch_pico = true;
+                }
+            }
+        }
+        if launch_pico {
+            info!("launching the pico-8 console from the in-world cabinet");
+            if let Err(error) = self.launch_pico(None) {
+                warn!(%error, "failed to launch the pico-8 console");
+            }
+        }
         if let Some(kernel) = self.kernel.as_mut()
             && let Some(service) = kernel.resolve_mut::<GameService>()
         {
@@ -1188,6 +1363,60 @@ impl GameApp {
 
     /// Draw one frame; with `--screenshot`, capture the frame to disk and exit when it is due.
     fn draw(&mut self, event_loop: &ActiveEventLoop) {
+        // The mountain view renders its 3D scene into a depth-enabled target and
+        // composites it (plus blur, snow and vignette) in the HUD pass.
+        if let Some(mountain) = self.mountain.as_mut() {
+            let (Some(kernel), Some(gpu)) = (self.kernel.as_ref(), self.gpu.as_mut()) else {
+                return;
+            };
+            let Some(service) = kernel.resolve::<GameService>() else {
+                return;
+            };
+            let camera = releste_render::Camera::default();
+            self.batch.begin();
+            mountain.render(gpu, &mut self.batch, &camera);
+            if let Err(e) = gpu.render(
+                &self.batch,
+                &camera,
+                &releste_render::lighting::Lighting::none(),
+            ) {
+                error!(error = %e, "mountain render failed");
+            }
+            let _ = service;
+            self.rendered += 1;
+            if self.screenshot.is_some()
+                && !self.screenshot_saved
+                && self.rendered >= self.screenshot_after
+            {
+                if let Err(e) = self.save_screenshot() {
+                    self.fatal = Some(e);
+                }
+                event_loop.exit();
+            }
+            return;
+        }
+        // The PICO-8 console renders itself into the framebuffer texture and draws
+        // through a separate SpriteBatch, so it replaces the normal scene entirely.
+        if let Some(pico) = self.pico8.as_ref() {
+            let (Some(kernel), Some(gpu)) = (self.kernel.as_ref(), self.gpu.as_mut()) else {
+                return;
+            };
+            let Some(service) = kernel.resolve::<GameService>() else {
+                return;
+            };
+            let camera = releste_render::Camera::default();
+            self.batch.begin();
+            pico.render(gpu, &mut self.batch, &camera, &service.session.atlas);
+            if let Err(e) = gpu.render(
+                &self.batch,
+                &camera,
+                &releste_render::lighting::Lighting::none(),
+            ) {
+                error!(error = %e, "pico8 render failed");
+            }
+            self.rendered += 1;
+            return;
+        }
         // The menu is tiny (a label list); reading the top surface before the kernel borrow
         // keeps the borrow graph simple and costs nothing measurable.
         let menu = self.ui.top().and_then(|surface| surface.as_menu());
@@ -1225,6 +1454,21 @@ impl GameApp {
         let (Some(kernel), Some(gpu)) = (self.kernel.as_mut(), self.gpu.as_mut()) else {
             anyhow::bail!("renderer is not ready");
         };
+        // Mountain / PICO-8 own their own render path; capture the last drawn batch
+        // instead of re-rendering the normal gameplay scene.
+        if self.mountain.is_some() || self.pico8.is_some() {
+            let camera = releste_render::Camera::default();
+            let (width, height, pixels) = gpu
+                .capture_pixels(
+                    &self.batch,
+                    &camera,
+                    &releste_render::lighting::Lighting::none(),
+                )
+                .map_err(|e| anyhow::anyhow!("frame capture: {e}"))?;
+            save_png(&path, &pixels, width, height)?;
+            self.screenshot_saved = true;
+            return Ok(());
+        }
         let Some(service) = kernel.resolve_mut::<GameService>() else {
             anyhow::bail!("game service is gone");
         };

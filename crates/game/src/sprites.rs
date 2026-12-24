@@ -45,6 +45,11 @@ pub fn entity_sprite(kind: &str) -> Option<&'static str> {
         "bird" => "characters\\bird\\crow00",
         "introCar" => "scenery\\car\\body",
         "introCarWheels" => "scenery\\car\\wheels",
+        // The in-world arcade cabinet in 3-CelestialResort. Vanilla creates it as
+        // `new Sprite("objects/pico8Console")` with `JustifyOrigin(0.5f, 1f)`
+        // (`references/Celeste.exe.cs.d/Celeste/PicoConsole.cs:17-20`), i.e. the
+        // bottom center is anchored at the entity position.
+        "picoconsole" => "objects\\pico8Console",
         _ => return None,
     })
 }

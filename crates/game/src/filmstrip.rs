@@ -46,8 +46,9 @@ impl CpuTextures {
 /// Compose `draws` onto a `w`x`h` canvas whose top-left is `origin` in world space.
 ///
 /// Painter's algorithm by `layer` (ascending), nearest-neighbour sampling, and the same
-/// blend equations the batch uses: premultiplied source-over for normal draws, `src + dst`
-/// for [`SpriteDraw::additive`] draws (the second wgpu pipeline, `gpu.rs:ADDITIVE_BLEND`).
+/// blend equations the batch uses: premultiplied source-over for normal draws,
+/// `src * src_alpha + dst` for [`SpriteDraw::additive`] draws (the second wgpu pipeline,
+/// `gpu.rs:ADDITIVE_BLEND`).
 pub fn compose(
     textures: &CpuTextures,
     draws: &[SpriteDraw],
@@ -131,16 +132,17 @@ pub fn compose(
                 let dst_a = f32::from(dst[3]) / 255.0;
                 // `src` is texel (premultiplied in the packed page) * vertex colour, which is
                 // exactly the fragment shader output (`gpu.rs:fs_main`). Match the two wgpu
-                // blend states: normal = premultiplied src-over, additive = One/One src + dst.
+                // blend states: normal = premultiplied src-over, additive =
+                // `src * src_alpha + dst` (XNA `BlendState.Additive`, FNA `BlendState.cs`).
                 // The canvas starts at alpha 255 and both equations keep it there, so its
                 // stored alpha is already premultiplied and needs no unpremultiply divide.
                 if draw.additive {
                     let add = |s: f32, d: u8| -> u8 {
-                        ((s + f32::from(d) / 255.0) * 255.0)
+                        ((s * alpha + f32::from(d) / 255.0) * 255.0)
                             .round()
                             .clamp(0.0, 255.0) as u8
                     };
-                    let out_a = (alpha + dst_a).min(1.0);
+                    let out_a = (alpha * alpha + dst_a).min(1.0);
                     canvas.put_pixel(
                         tx as u32,
                         ty as u32,
@@ -396,10 +398,10 @@ mod tests {
         }
     }
 
-    /// The CPU compositor must use the same One/One equation as the wgpu additive
-    /// pipeline (`crates/render/src/gpu.rs:128-139`) for `SpriteDraw::additive`; without
-    /// it the headless `purplesunset` backdrop paints an opaque purple haze instead of a
-    /// faint additive glow.
+    /// The CPU compositor must use the same `src * src_alpha + dst` equation as the wgpu
+    /// additive pipeline (`crates/render/src/gpu.rs:136-147`) for `SpriteDraw::additive`;
+    /// without it the headless `purplesunset` backdrop paints an opaque purple haze instead
+    /// of a faint additive glow.
     #[test]
     fn additive_draw_adds_to_the_destination() {
         let textures = one_pixel_texture();
@@ -413,7 +415,7 @@ mod tests {
         .with_color([0.25, 0.25, 0.25, 0.25]);
         let image = compose(&textures, &[draw], (0.0, 0.0), 1, 1);
         let px = image.get_pixel(0, 0).0;
-        // texel * 0.25 + canvas (28,28,36) = (78,53,49); alpha saturates at 255.
-        assert_eq!(px, [78, 53, 49, 255]);
+        // texel * 0.25 * 0.25 + canvas (28,28,36) = (41,34,39); alpha saturates at 255.
+        assert_eq!(px, [41, 34, 39, 255]);
     }
 }

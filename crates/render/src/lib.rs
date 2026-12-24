@@ -13,12 +13,14 @@ pub mod batch;
 pub mod camera;
 pub mod gpu;
 pub mod lighting;
+pub mod mesh3d;
 
 pub use atlas::{AtlasDescriptor, AtlasError, Sprite, SpriteAtlas, TextureGroup, TextureKind};
 pub use batch::{BatchError, BatchRange, SpriteBatch, SpriteDraw, SpriteVertex};
 pub use camera::{BASE_HEIGHT, BASE_WIDTH, Camera};
 pub use gpu::{GpuRenderer, GpuRendererConfig, RenderError};
 pub use lighting::{LightSource, MAX_LIGHTS};
+pub use mesh3d::{CullMode, Draw3D, Mesh3DVertex};
 
 /// Draw layer. Lower values draw first.
 ///
