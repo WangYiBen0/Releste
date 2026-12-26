@@ -129,11 +129,12 @@ possible.
 cargo run --bin releste -- --headless --frames 600 --trace .devtmp/run.jsonl
 ```
 
-The first line is a self-describing banner (`releste.trace.v1`), then one JSON
+The first line is a self-describing banner (`releste.trace.v2`), then one JSON
 object per tick: `tick/room/x/y/vx/vy/vx_ps/vy_ps/on_ground/facing/state/
-dashes/stamina/ducking/anim/anim_frame/last_anim/move_x/var_jump/jump_buffer/
+dashes/stamina/ducking/dead/anim/anim_frame/last_anim/move_x/var_jump/jump_buffer/
 coyote`. The `*_ps` fields are vanilla units (px/s) - read those when comparing
-against `references/Celeste.exe.cs.d`. Keep plugins off (`--no-plugins`) for
+against `references/Celeste.exe.cs.d`. `dead` mirrors vanilla `Player.Dead`
+(true only while the dead-body routine runs). Keep plugins off (`--no-plugins`) for
 reproducibility.
 
 ### 6.3 Scenario replay `--script`

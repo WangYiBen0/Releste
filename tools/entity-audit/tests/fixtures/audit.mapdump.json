@@ -1,0 +1,37 @@
+{
+  "schema": "releste.mapdump.v1",
+  "area": "0-Intro",
+  "atlas": "Gameplay",
+  "rooms": [
+    {
+      "name": "lvl_0",
+      "bounds": { "x": 0.0, "y": 0.0, "w": 32.0, "h": 16.0 },
+      "tiles": { "atlas": "Gameplay", "width": 1, "height": 1, "rows": ["00"] },
+      "entities": [
+        { "id": 1, "kind": "player", "x": 8.0, "y": 16.0, "width": 8, "height": null, "origin_x": 4.0, "origin_y": 8.0, "properties": { "id": { "Int": 1 } } },
+        { "id": 2, "kind": "introCrusher", "x": 8.0, "y": 4.0, "width": 16, "height": 8, "origin_x": 0.0, "origin_y": 0.0, "properties": { "id": { "Int": 2 }, "width": { "Int": 16 } } },
+        { "id": 3, "kind": "lamp", "x": 4.0, "y": 16.0, "width": null, "height": null, "origin_x": 4.0, "origin_y": 80.0, "properties": { "id": { "Int": 3 }, "broken": { "Bool": true } } },
+        { "id": 4, "kind": "flutterbird", "x": 12.0, "y": 8.0, "width": null, "height": null, "origin_x": 0.0, "origin_y": 0.0, "properties": { "id": { "Int": 4 } } },
+        { "id": 5, "kind": "mysteryThing", "x": 1.0, "y": 1.0, "width": null, "height": null, "origin_x": 0.0, "origin_y": 0.0, "properties": {} }
+      ],
+      "triggers": [
+        { "kind": "eventTrigger", "x": 4.0, "y": 2.0, "width": 8.0, "height": 4.0 },
+        { "kind": "windTrigger", "x": 20.0, "y": 0.0, "width": 4.0, "height": 8.0 },
+        { "kind": "mysteryTrigger", "x": 0.0, "y": 0.0, "width": 2.0, "height": 2.0 }
+      ]
+    },
+    {
+      "name": "lvl_1",
+      "bounds": { "x": 32.0, "y": 0.0, "w": 32.0, "h": 16.0 },
+      "tiles": { "atlas": "Gameplay", "width": 1, "height": 1, "rows": ["00"] },
+      "entities": [
+        { "id": 6, "kind": "player", "x": 8.0, "y": 16.0, "width": 8, "height": null, "origin_x": 4.0, "origin_y": 8.0, "properties": { "id": { "Int": 6 } } },
+        { "id": 7, "kind": "lamp", "x": 4.0, "y": 16.0, "width": null, "height": null, "origin_x": 4.0, "origin_y": 80.0, "properties": { "id": { "Int": 7 }, "broken": { "Bool": false } } }
+      ],
+      "triggers": [
+        { "kind": "changeRespawnTrigger", "x": 8.0, "y": 12.0, "width": 4.0, "height": 4.0 }
+      ]
+    }
+  ],
+  "sync_rules": []
+}

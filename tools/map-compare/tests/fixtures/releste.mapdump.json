@@ -1,0 +1,23 @@
+{
+  "schema": "releste.mapdump.v1",
+  "area": "0-Intro",
+  "spawn": { "x": -48.0, "y": 8.0 },
+  "spawn_room": "lvl_0",
+  "atlas": "Gameplay",
+  "tileset_ids": ["1"],
+  "rooms": [
+    {
+      "name": "lvl_0",
+      "bounds": { "x": -48.0, "y": 0.0, "w": 16.0, "h": 8.0 },
+      "tiles": { "atlas": "Gameplay", "width": 2, "height": 1, "rows": ["00 0a"] },
+      "entities": []
+    },
+    {
+      "name": "lvl_1",
+      "bounds": { "x": 8.0, "y": 0.0, "w": 16.0, "h": 8.0 },
+      "tiles": { "atlas": "Gameplay", "width": 2, "height": 1, "rows": ["01 01"] },
+      "entities": []
+    }
+  ],
+  "sync_rules": []
+}

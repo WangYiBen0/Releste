@@ -135,7 +135,7 @@ struct Args {
 
     /// Write a per-tick player trace (JSONL) to this path. Needs `--headless`.
     ///
-    /// First line is a self-describing schema banner (`releste.trace.v1`),
+    /// First line is a self-describing schema banner (`releste.trace.v2`),
     /// then one object per tick. Deterministic for a given map + no input.
     #[arg(long, value_name = "PATH")]
     trace: Option<PathBuf>,

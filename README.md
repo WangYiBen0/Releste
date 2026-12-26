@@ -118,6 +118,10 @@ intentionally producing the legacy layout.
 `crates/game` is the integration crate; the subsystems it does not yet simulate
 are listed in [`docs/implementation-status.md`](docs/implementation-status.md).
 
+Standalone conversion, audit and parity tools live under `tools/`; commands,
+inputs, report fields and exit codes are documented in
+[`tools/README.md`](tools/README.md).
+
 ## Debugging (LLM-friendly tools)
 
 Deterministic, machine-readable tools for chasing behaviour differences from

@@ -16,6 +16,10 @@ members = [
     "crates/math",
     "crates/game",
     "tools/content-pipeline",
+    "tools/entity-audit",
+    "tools/map-compare",
+    "tools/scenario-from-trace",
+    "tools/trace-compare",
 ]
 # `cargo build` / `cargo run` default to the game; the tools stay opt-in
 # (`cargo build -p releste-content-pipeline`) so `cargo r` "just works".

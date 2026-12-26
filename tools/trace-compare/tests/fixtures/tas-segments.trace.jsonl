@@ -1,0 +1,2 @@
+{"n":1,"f":1,"scene":"Level","sid":"Celeste/0-Intro","mode":0,"room":"lvl_0","state":"StNormal","p":{"Position":[64,496],"Speed":[0,0],"Dashes":1,"Stamina":110,"onGround":true,"Facing":1,"<Dead>k__BackingField":false},"ducking":false}
+{"n":2,"f":2,"scene":"Level","sid":"Celeste/0-Intro","mode":0,"room":"lvl_1","state":"Swim","p":{"Position":[65,496],"Speed":[90,0],"Dashes":1,"Stamina":110,"onGround":true,"Facing":1,"<Dead>k__BackingField":false},"ducking":false}

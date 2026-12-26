@@ -1,0 +1,5 @@
+{"n":0,"scene":"Overworld OuiChapterPanel"}
+{"n":1,"scene":"Level","in":{"mx":1,"my":0,"jump":false,"dash":false,"grab":false}}
+{"n":2,"scene":"Level","in":{"mx":1,"my":0,"jump":true,"jumpP0":true,"dash":false,"grab":false},"p":{"Position":[64,496]}}
+{"n":3,"scene":"Level","in":{"mx":0,"my":-1,"jump":true,"dash":false,"grab":true},"p":{"Position":[65,495]}}
+{"n":4,"scene":"Level","in":{"mx":0,"my":1,"jump":false,"dash":true,"cdashP0":true,"grab":false},"p":{"Position":[65,496]}}

@@ -1,0 +1,4 @@
+{"n":0,"f":1,"scene":"Overworld OuiChapterPanel"}
+{"n":1,"f":2,"scene":"Level","sid":"Celeste/0-Intro","mode":0,"room":"1","state":"StIntroWakeUp"}
+{"n":2,"f":3,"scene":"Level","sid":"Celeste/0-Intro","mode":0,"room":"1","state":"StNormal","p":{"Position":[64,496],"Speed":[0,0],"Dashes":1,"Stamina":110,"onGround":true,"Facing":1,"<Dead>k__BackingField":false},"ducking":false}
+{"n":3,"f":4,"scene":"Level","sid":"Celeste/0-Intro","mode":0,"room":"1","state":"StNormal","p":{"Position":[65,496],"Speed":[90,0],"Dashes":1,"Stamina":110,"onGround":true,"Facing":1,"<Dead>k__BackingField":false},"ducking":false}

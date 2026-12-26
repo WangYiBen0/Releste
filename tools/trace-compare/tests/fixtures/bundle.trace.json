@@ -1,0 +1,20 @@
+{
+  "format": "celeste-next-gym-trace",
+  "version": 1,
+  "source": "game",
+  "recorded_at": "2026-12-25T00:00:00Z",
+  "map": {
+    "sid": "Celeste/0-Intro",
+    "room": "1",
+    "binary": "0-Intro.bin"
+  },
+  "inputs": [
+    {"move_x": 0, "move_y": 0, "jump_pressed": false, "jump_held": false, "dash_pressed": false, "crouch_dash_pressed": false, "grab_held": false},
+    {"move_x": 1, "move_y": 0, "jump_pressed": false, "jump_held": false, "dash_pressed": false, "crouch_dash_pressed": false, "grab_held": false}
+  ],
+  "states": [
+    {"frame": 0, "pos": [999, 999], "speed": [0, 0], "state": "Swim", "facing": "Left", "dashes": 0, "stamina": 0, "on_ground": false, "ducking": true, "dead": true},
+    {"frame": 1, "pos": [64, 496], "speed": [0, 0], "state": "Normal", "facing": "Right", "dashes": 1, "stamina": 110, "on_ground": true, "ducking": false, "dead": false},
+    {"frame": 2, "pos": [65, 496], "speed": [90, 0], "state": 0, "facing": true, "dashes": 1, "stamina": 110, "on_ground": true, "ducking": false, "dead": false}
+  ]
+}

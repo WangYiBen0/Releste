@@ -1,0 +1,28 @@
+{
+  "schema": "releste.mapdump.v1",
+  "area": "0-Intro",
+  "spawn": { "x": 8.0, "y": 16.0 },
+  "spawn_room": "lvl_0",
+  "atlas": "Gameplay",
+  "tileset_ids": ["1"],
+  "rooms": [
+    {
+      "name": "lvl_0",
+      "bounds": { "x": 0.0, "y": 0.0, "w": 32.0, "h": 16.0 },
+      "tiles": { "atlas": "Gameplay", "width": 4, "height": 2, "rows": ["01 01 00 00", "00 00 00 00"] },
+      "entities": [
+        { "id": 1, "kind": "player", "x": 8.0, "y": 16.0, "width": 8, "height": null, "origin_x": 4.0, "origin_y": 8.0, "properties": {} },
+        { "id": 2, "kind": "player", "x": 24.0, "y": 16.0, "width": 8, "height": null, "origin_x": 4.0, "origin_y": 8.0, "properties": {} },
+        { "id": 3, "kind": "introCrusher", "x": 8.0, "y": 4.0, "width": 16, "height": 8, "origin_x": 0.0, "origin_y": 0.0, "properties": {} },
+        { "id": 4, "kind": "jumpThru", "x": 24.0, "y": 8.0, "width": 8, "height": null, "origin_x": 0.0, "origin_y": 0.0, "properties": {} },
+        { "id": 5, "kind": "lamp", "x": 4.0, "y": 16.0, "width": null, "height": null, "origin_x": 4.0, "origin_y": 80.0, "properties": {} },
+        { "id": 6, "kind": "mysteryThing", "x": 1.0, "y": 1.0, "width": null, "height": null, "origin_x": 0.0, "origin_y": 0.0, "properties": {} }
+      ],
+      "triggers": [
+        { "kind": "eventTrigger", "x": 4.0, "y": 2.0, "width": 8.0, "height": 4.0 },
+        { "kind": "windTrigger", "x": 20.0, "y": 0.0, "width": 4.0, "height": 8.0 }
+      ]
+    }
+  ],
+  "sync_rules": []
+}

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "entities": {
+    "mysteryThing": { "status": "supported", "note": "Custom test classification" }
+  },
+  "triggers": {}
+}

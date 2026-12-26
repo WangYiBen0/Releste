@@ -1,0 +1,771 @@
+{
+  "version": 1,
+  "entities": {
+    "player": {
+      "status": "partial",
+      "note": "Player states 0 Normal, 1 Climb and 2 Dash only; see docs/player-parity.md."
+    },
+    "checkpoint": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "jumpThru": {
+      "status": "unsupported",
+      "note": "No built-in sprite or JumpThru collision kind; warns and is skipped."
+    },
+    "refill": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "infiniteStar": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "strawberry": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "memorialTextController": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "goldenBerry": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "summitgem": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "blackGem": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "dreamHeartGem": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "spring": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "wallSpringLeft": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "wallSpringRight": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "fallingBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "zipMover": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "crumbleBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "dreamBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "touchSwitch": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "switchGate": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "negaBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "key": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "lockBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "movingPlatform": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "rotatingPlatforms": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "blockField": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "cloud": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "booster": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "moveBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "light": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "switchBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "swapBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "dashSwitchH": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "dashSwitchV": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "templeGate": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "torch": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "templeCrackedBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "seekerBarrier": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "theoCrystal": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "glider": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "theoCrystalPedestal": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "badelineBoost": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "cassette": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "cassetteBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "wallBooster": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "bounceBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "coreModeToggle": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "iceBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "fireBarrier": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "eyebomb": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "flingBird": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "flingBirdIntro": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "birdPath": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "lightningBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "spikesUp": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "spikesDown": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "spikesLeft": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "spikesRight": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "triggerSpikesUp": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "triggerSpikesDown": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "triggerSpikesRight": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "triggerSpikesLeft": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "darkChaser": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "rotateSpinner": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "trackSpinner": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "spinner": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "sinkingPlatform": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "friendlyGhost": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "seeker": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "seekerStatue": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "slider": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "templeBigEyeball": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "crushBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "bigSpinner": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "starJumpBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "floatySpaceBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "glassBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "goldenBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "fireBall": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "risingLava": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "sandwichLava": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "killbox": {
+      "status": "partial",
+      "note": "Camera killbox clamp is implemented; player death / invincible bounce inside a killbox is not."
+    },
+    "fakeHeart": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "lightning": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "finalBoss": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "finalBossFallingBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "finalBossMovingBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "fakeWall": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "fakeBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "dashBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "invisibleBarrier": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "exitBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "conditionBlock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "coverupWall": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "crumbleWallOnRumble": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "ridgeGate": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "tentacles": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "starClimbController": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "playerSeeker": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "chaserBarrier": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "introCrusher": {
+      "status": "partial",
+      "note": "Autotiled box drawn; crushing movement and coroutine are not simulated."
+    },
+    "bridge": {
+      "status": "partial",
+      "note": "Planks drawn; sag, collapse, and bridge tile collision are not simulated."
+    },
+    "bridgeFixed": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "bird": {
+      "status": "placeholder",
+      "note": "Draws crow00 forever; vanilla path flight is missing."
+    },
+    "introCar": {
+      "status": "partial",
+      "note": "Body and wheels drawn; vanilla collision body and wake-up trigger are not simulated."
+    },
+    "memorial": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "wire": {
+      "status": "supported",
+      "note": "Own 16-segment Bezier renderer; wind sway is not part of the current physics model."
+    },
+    "cobweb": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "lamp": {
+      "status": "supported",
+      "note": "Static scenery sprite (normal/broken) and bloom light source; vanilla adds no active update."
+    },
+    "hanginglamp": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "hahaha": {
+      "status": "informational",
+      "note": "Vanilla only spawns timed laugh-bubble visuals when enabled; engine draws nothing and has no gameplay effect."
+    },
+    "bonfire": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "payphone": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "colorSwitch": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "clutterDoor": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "dreammirror": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "resortmirror": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "towerviewer": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "picoconsole": {
+      "status": "partial",
+      "note": "Sprite drawn and grab inside the cabinet box launches Pico-8; vanilla TalkComponent grab-puppet animation is not simulated."
+    },
+    "wavedashmachine": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "yellowBlocks": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "redBlocks": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "greenBlocks": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "oshirodoor": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "templeMirrorPortal": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "reflectionHeartStatue": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "resortRoofEnding": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "gondola": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "birdForsakenCityGem": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "whiteblock": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "plateau": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "soundSource": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "templeMirror": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "templeEye": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "clutterCabinet": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "floatingDebris": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "foregroundDebris": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "moonCreature": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "lightbeam": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "door": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "trapdoor": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "resortLantern": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "water": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "waterfall": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "bigWaterfall": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "clothesline": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "cliffflag": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "cliffside_flag": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "flutterbird": {
+      "status": "placeholder",
+      "note": "Draws idle00 forever; vanilla hop/flee animation and audio are missing."
+    },
+    "SoundTest3d": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "SummitBackgroundManager": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "summitGemManager": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "heartGemDoor": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "summitcheckpoint": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "summitcloud": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "coreMessage": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "playbackTutorial": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "playbackBillboard": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "cutsceneNode": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "kevins_pc": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "powerSourceNumber": {
+      "status": "unsupported",
+      "note": "Map data loads; runtime behavior is not implemented (renderer warns once or skips)."
+    },
+    "npc": {
+      "status": "unsupported",
+      "note": "No sprite mapping; warns and is skipped."
+    }
+  },
+  "triggers": {
+    "eventTrigger": {
+      "status": "partial",
+      "note": "Name and onSpawn are recorded/logged; no cutscene host plays the event."
+    },
+    "musicFadeTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "musicTrigger": {
+      "status": "partial",
+      "note": "Track is recorded/logged; no music runtime consumes it."
+    },
+    "altMusicTrigger": {
+      "status": "partial",
+      "note": "Track is recorded/logged; no layered music runtime consumes it."
+    },
+    "cameraOffsetTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "lightFadeTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "bloomFadeTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "cameraTargetTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "cameraAdvanceTargetTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "respawnTargetTrigger": {
+      "status": "supported",
+      "note": "Target is consumed when a transition ends (transition-only role, as in vanilla)."
+    },
+    "changeRespawnTrigger": {
+      "status": "supported",
+      "note": "Moves the respawn point on overlap, snapped to the nearest room spawn."
+    },
+    "windTrigger": {
+      "status": "partial",
+      "note": "Pattern is recorded/logged; Level.Wind and drift are not modelled."
+    },
+    "windAttackTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "minitextboxTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "oshiroTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "interactTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "checkpointBlockerTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "lookoutBlocker": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "stopBoostTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "noRefillTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "ambienceParamTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "creditsTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "goldenBerryCollectTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "moonGlitchBackgroundTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "blackholeStrength": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "rumbleTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "birdPathTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "spawnFacingTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    },
+    "detachFollowersTrigger": {
+      "status": "unsupported",
+      "note": "Map data loads; trigger is inert and reported once as unsupported."
+    }
+  }
+}

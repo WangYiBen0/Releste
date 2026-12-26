@@ -1,0 +1,13 @@
+{
+  "format": "celeste-next-gym-trace",
+  "version": 1,
+  "source": "game",
+  "map": { "sid": "Celeste/0-Intro", "room": "1" },
+  "inputs": [
+    { "move_x": 1, "move_y": 0, "jump_pressed": true, "jump_held": true, "dash_pressed": false, "crouch_dash_pressed": false, "grab_held": false },
+    { "move_x": 1, "move_y": 0, "jump_pressed": false, "jump_held": true, "dash_pressed": false, "crouch_dash_pressed": false, "grab_held": false },
+    { "move_x": 0, "move_y": 1, "jump_pressed": false, "jump_held": false, "dash_pressed": true, "crouch_dash_pressed": false, "grab_held": true },
+    { "move_x": 1, "move_y": 0, "jump_pressed": true, "jump_held": true, "dash_pressed": false, "crouch_dash_pressed": false, "grab_held": false }
+  ],
+  "states": [{}, {}, {}, {}, {}]
+}

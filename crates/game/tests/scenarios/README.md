@@ -43,12 +43,22 @@ right = true                # left/right/up/down/jump/dash/grab
 
 [[expect]]                  # any number; only the fields you write are checked
 tick = 40
-vx = 1.5                    # floats compare with tol (default 0.05)
-dx = 50.667
+x = 60.0                    # absolute position (px)
+y = 496.0
+dx = 50.667                 # displacement from tick 1 (px)
+dy = 0.0
+vx = 1.5                    # px/tick; vy rounds out the velocity pair
+vy = 0.0
+stamina = 110.0
 anim = "runFast"
 state = 0                   # 0 = Normal, 1 = Climb, 2 = Dash
 dashes = 1
 on_ground = true
+facing = 1                  # -1 or 1
+ducking = false
+dead = false                # vanilla Player.Dead semantics
+room = "lvl_0"
+tol = 0.05                  # optional per-assertion float tolerance (default 0.05)
 ```
 
 To find new numbers, trace first and then write the assertion:

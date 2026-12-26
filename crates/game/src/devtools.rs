@@ -39,7 +39,7 @@ use crate::session::Session;
 
 /// Trace format version. Bump it whenever a field changes -- every JSONL an
 /// LLM receives carries this line.
-pub const TRACE_SCHEMA: &str = "releste.trace.v1";
+pub const TRACE_SCHEMA: &str = "releste.trace.v2";
 
 /// Player state snapshot for one tick.
 ///
@@ -68,6 +68,9 @@ pub struct Snapshot<'a> {
     pub dashes: u8,
     pub stamina: f32,
     pub ducking: bool,
+    /// Vanilla `Player.Dead` (references/Celeste.exe.cs.d/Celeste/Player.cs:805, :2883):
+    /// true while the dead-body routine runs, false again once respawn starts.
+    pub dead: bool,
     pub anim: &'a str,
     pub anim_frame: usize,
     /// Vanilla `Sprite.LastAnimationID`.
@@ -268,6 +271,12 @@ pub struct Expect {
     #[serde(default)]
     pub stamina: Option<f32>,
     #[serde(default)]
+    pub facing: Option<i32>,
+    #[serde(default)]
+    pub ducking: Option<bool>,
+    #[serde(default)]
+    pub dead: Option<bool>,
+    #[serde(default)]
     pub anim: Option<String>,
     #[serde(default)]
     pub room: Option<String>,
@@ -439,6 +448,17 @@ fn check(snap: &Snapshot<'_>, base: (f32, f32), expect: &Expect, outcome: &mut S
         i64::from(snap.on_ground),
         expect.on_ground.map(i64::from),
     );
+    int(
+        "facing",
+        i64::from(snap.facing),
+        expect.facing.map(i64::from),
+    );
+    int(
+        "ducking",
+        i64::from(snap.ducking),
+        expect.ducking.map(i64::from),
+    );
+    int("dead", i64::from(snap.dead), expect.dead.map(i64::from));
 
     if let Some(want) = &expect.anim {
         outcome.checks += 1;
@@ -708,6 +728,7 @@ jummmp = true
             dashes: 1,
             stamina: 110.0,
             ducking: false,
+            dead: false,
             anim: "idle",
             anim_frame: 0,
             last_anim: "",
@@ -739,5 +760,53 @@ jummmp = true
             outcome.failures[0]
         );
         assert!(outcome.failures[1].contains("anim"));
+    }
+
+    /// Boolean and facing assertions compare exactly and report failures with the field name.
+    #[test]
+    fn facing_and_state_flags_compare_exactly() {
+        let snap = Snapshot {
+            tick: 7,
+            room: "lvl_-1",
+            x: 10.0,
+            y: 20.0,
+            vx: 0.0,
+            vy: 0.0,
+            vx_ps: 0.0,
+            vy_ps: 0.0,
+            on_ground: true,
+            facing: 1,
+            state: 0,
+            dashes: 1,
+            stamina: 110.0,
+            ducking: false,
+            dead: false,
+            anim: "idle",
+            anim_frame: 0,
+            last_anim: "",
+            move_x: 0.0,
+            var_jump: 0,
+            jump_buffer: 0,
+            coyote: 6,
+        };
+        let good: Expect =
+            toml::from_str("tick = 7\nfacing = 1\nducking = false\ndead = false").expect("parse");
+        let mut outcome = ScenarioOutcome::default();
+        check(&snap, (10.0, 20.0), &good, &mut outcome);
+        assert_eq!(outcome.checks, 3);
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+
+        let bad: Expect =
+            toml::from_str("tick = 7\nfacing = -1\nducking = true\ndead = true").expect("parse");
+        check(&snap, (10.0, 20.0), &bad, &mut outcome);
+        assert_eq!(outcome.checks, 6);
+        assert_eq!(outcome.failures.len(), 3);
+        for (index, field) in ["facing", "ducking", "dead"].iter().enumerate() {
+            assert!(
+                outcome.failures[index].contains(field),
+                "expected {field} failure, got {:?}",
+                outcome.failures[index]
+            );
+        }
     }
 }

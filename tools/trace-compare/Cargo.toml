@@ -1,0 +1,14 @@
+[package]
+name = "releste-trace-compare"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "releste-trace-compare"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true

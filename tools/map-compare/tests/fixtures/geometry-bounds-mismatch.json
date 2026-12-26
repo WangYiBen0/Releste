@@ -1,0 +1,8 @@
+{
+  "tile_size": 8,
+  "bounds": [-47, 0, 16, 8],
+  "tile_origin": [-6, 0],
+  "width": 2,
+  "height": 1,
+  "solids": ["01"]
+}

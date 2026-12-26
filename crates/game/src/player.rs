@@ -702,6 +702,10 @@ impl Player {
             dashes: self.dashes,
             stamina: self.stamina.to_f32(),
             ducking: self.ducking,
+            // Vanilla `Player.Dead` (references/Celeste.exe.cs.d/Celeste/Player.cs:805, :2883)
+            // is only true for the dead-body routine; `Level.Reload` creates a fresh
+            // player (Dead = false) for the respawn ease that follows.
+            dead: self.is_dying(),
             anim: &self.anim_id,
             anim_frame: self.anim_frame,
             last_anim: &self.last_anim_id,
@@ -6578,6 +6582,30 @@ mod tests {
         assert_eq!(p.render_offset(), Vec2::ZERO, "deadOffset is zero");
         assert_eq!(p.render_scale(), [1.0, 1.0], "the body is back to scale 1");
         assert_eq!(p.state, 0, "StateMachine.State resets to 0");
+    }
+
+    /// The trace's `dead` mirrors vanilla `Player.Dead`: true during the dead-body
+    /// routine, false once the respawn ease starts (a fresh player in vanilla).
+    #[test]
+    fn snapshot_dead_tracks_vanilla_dead_flag() {
+        let room = floor_room();
+        let mut p = settled(&room, 4.0);
+        assert!(!p.snapshot(1, "room").dead, "alive player is not dead");
+        p.die(0);
+        assert!(p.snapshot(2, "room").dead, "dead-body routine sets Dead");
+        for _ in 0..40 {
+            p.step(&Input::default(), std::slice::from_ref(&room));
+        }
+        assert_eq!(p.phase(), PlayerPhase::Respawning);
+        assert!(
+            !p.snapshot(43, "room").dead,
+            "the respawn ease is a fresh player, so Dead is false again"
+        );
+        for _ in 0..40 {
+            p.step(&Input::default(), std::slice::from_ref(&room));
+        }
+        assert_eq!(p.phase(), PlayerPhase::Alive);
+        assert!(!p.snapshot(83, "room").dead);
     }
 
     /// IntroRespawnBegin moves the hitbox to the respawn point and leaves the body

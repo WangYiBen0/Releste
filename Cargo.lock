@@ -2695,6 +2695,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "releste-entity-audit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "releste-game"
 version = "0.1.0"
 dependencies = [
@@ -2760,6 +2770,16 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "releste-map-compare"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2854,6 +2874,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "releste-scenario-from-trace"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "releste-script"
 version = "0.1.0"
 dependencies = [
@@ -2864,6 +2895,16 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "releste-trace-compare"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

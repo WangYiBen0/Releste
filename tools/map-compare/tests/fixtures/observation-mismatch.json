@@ -1,0 +1,20 @@
+{
+  "observation": {
+    "room": "lvl_0",
+    "player": { "pos": [9, 16] },
+    "room_geometry": {
+      "tile_size": 8,
+      "bounds": [0, 0, 32, 16],
+      "tile_origin": [0, 0],
+      "width": 4,
+      "height": 2,
+      "solids": ["1100", "0000"]
+    },
+    "entities": [
+      { "id": 1, "type": "Celeste.IntroCrusher", "position": [9, 4], "collider": [0, 0, 17, 8], "collider_type": "Monocle.Hitbox" },
+      { "id": 2, "type": "Celeste.JumpthruPlatform", "position": [24, 8], "collider": [0, 0, 8, 5], "collider_type": "Monocle.Hitbox" },
+      { "id": 3, "type": "Celeste.Lamp", "position": [4, 16] },
+      { "id": 4, "type": "Celeste.EventTrigger", "position": [4, 2], "collider": [0, 0, 8, 4] }
+    ]
+  }
+}
