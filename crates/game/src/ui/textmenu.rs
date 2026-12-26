@@ -1,25 +1,122 @@
-//! The `TextMenu` component and the pause menu built on it.
+//! The `TextMenu` model, ported from vanilla `Celeste.TextMenu`.
 //!
-//! Vanilla is a `TextMenu` entity holding a list of items: `Header`, `SubHeader`,
-//! `Button`, `Option<T>`, `Slider` and friends. The menu owns the selection,
-//! measures itself, and renders each item with its own font style.
+//! Every behaviour here is audited against
+//! `references/Celeste.exe.cs.d/Celeste/TextMenu.cs`: item flags and measurement,
+//! the selection walk, option left/right/confirm transitions, wiggler timers,
+//! the 0.1s highlight-colour flash, and scroll positioning. Presentation (font,
+//! outline, two-column layout) lives in `crate::overlay`.
 //!
-//! This port keeps the model and the behaviour the player can see:
-//!
-//! - the item kinds and their measurements (`LeftWidth` / `RightWidth` / `Height`),
-//! - `Selectable` / `Visible` / `Disabled`, and `Hoverable` as their combination,
-//! - the selection walk, which skips non-hoverable rows and wraps only when there
-//!   are more than two hoverable rows (vanilla `TextMenu.MoveSelection`),
-//! - options with a value list, changed with Left / Right and toggled with Confirm
-//!   (vanilla `TextMenu.Option<T>`),
-//! - sub-menus, which vanilla implements as a second `TextMenu` stacked on top;
-//!   ESC returns to the previous one (vanilla `Level.Options`).
-//!
-//! The parts that are pure presentation in vanilla -- the `Wiggler` scale
-//! animations, the outlined text, the two-column layout -- live in the renderer
-//! (`crate::overlay`), not here.
+//! The active font is vanilla's `chinese.fnt` glyph atlas, loaded at runtime by
+//! `crate::ui::vanilla_font`; this port uses its exact `lineHeight = 64` scaled by
+//! `1/64` into the 320x180 base screen space, so the vanilla pixel measurements
+//! (`48px` top padding, `32px` option padding, `120px` value gutter, `4px` spacing)
+//! are the same numbers as in the decompiled source.
+
+use std::f32::consts::PI;
 
 use super::stack::Surface;
+
+/// Scale from vanilla's 1920x1080 HUD pixels to the 320x180 base screen pixels.
+///
+/// `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:742` `Position = new Vector2(Engine.Width, Engine.Height) / 2f`
+/// and `references/Celeste.exe.cs.d/Celeste/HudRenderer.cs:17` `Draw.Rect(-1f, -1f, 1922f, 1082f, Color.Black * BackgroundFade * 0.7f);`
+/// put the menu in 1920x1080 coordinates; the engine draws the HUD in 320x180
+/// (a factor of 6).
+pub const HUD_SCALE: f32 = 1.0 / 6.0;
+
+/// Vanilla `ActiveFont.LineHeight`: `references/Celeste.exe.cs.d/Celeste/ActiveFont.cs:14`
+/// `public static float LineHeight => Fonts.Get("chinese").LineHeight`,
+/// `references/Celeste.exe.cs.d/Monocle/PixelFont.cs:52` `new PixelFontSize`
+/// and `references/Celeste/Content/Dialog/Fonts/chinese.fnt:4` `<common lineHeight="64"`.
+pub const LINE_HEIGHT: f32 = 64.0 * HUD_SCALE;
+
+/// Vanilla `TextMenu.ItemSpacing`: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:649` `public float ItemSpacing = 4f;`.
+pub const ITEM_SPACING: f32 = 4.0 * HUD_SCALE;
+
+/// Vanilla `TextMenu.ScrollableMinSize`: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:697` `public float ScrollableMinSize => Engine.Height - 300;`.
+pub const SCROLLABLE_MIN_SIZE: f32 = 1080.0 * HUD_SCALE - 300.0 * HUD_SCALE;
+
+/// Vanilla `TextMenu.Add` wiggler duration: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:766` `Add(item.ValueWiggler = Wiggler.Create(0.25f, 3f));`.
+const WIGGLER_DURATION: f32 = 0.25;
+/// Vanilla `Wiggler` oscillation count: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:766` `Add(item.ValueWiggler = Wiggler.Create(0.25f, 3f));`.
+const WIGGLER_FREQUENCY: f32 = 3.0;
+/// Vanilla `HighlightColorA`: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:657` `public static readonly Color HighlightColorA = Calc.HexToColor("84FF54");`.
+pub const HIGHLIGHT_A: [f32; 4] = [0.517647, 1.0, 0.329412, 1.0];
+/// Vanilla `HighlightColorB`: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:659` `public static readonly Color HighlightColorB = Calc.HexToColor("FCFF59");`.
+pub const HIGHLIGHT_B: [f32; 4] = [0.988235, 1.0, 0.349020, 1.0];
+/// Vanilla `Color.Gray` (128/255): `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:151` `Color.Gray * alpha`.
+pub const GRAY: [f32; 4] = [0.501961, 0.501961, 0.501961, 1.0];
+/// Vanilla `Color.DarkSlateBlue` (72,61,139)/255: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:151` `Color.DarkSlateBlue * alpha`.
+pub const DARK_SLATE_BLUE: [f32; 4] = [0.282353, 0.239216, 0.545098, 1.0];
+/// Vanilla `Color.DarkSlateGray` (47,79,79)/255: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:582` `(Disabled ? Color.DarkSlateGray : ((highlighted ? Container.HighlightColor : Color.White) * alpha))`.
+pub const DARK_SLATE_GRAY: [f32; 4] = [0.184314, 0.309804, 0.309804, 1.0];
+/// Vanilla `Color.White`: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:582` `(Disabled ? Color.DarkSlateGray : ((highlighted ? Container.HighlightColor : Color.White) * alpha))`.
+pub const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+/// Vanilla `Color.Black`: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:583` `Color strokeColor = Color.Black * (alpha * alpha * alpha);`.
+pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// Interval between highlight-colour alternations: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:1001` `else if (Engine.Scene.OnRawInterval(0.1f))`.
+const FLASH_INTERVAL: f32 = 0.1;
+/// Auto-scroll smoothing exponent: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:1016` `(1f - (float)Math.Pow(0.009999999776482582, Engine.RawDeltaTime))`.
+const SCROLL_SMOOTHING: f32 = 0.01;
+/// Unscrolled menu Y position: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:1020` `Position.Y = 540f;`.
+const DEFAULT_Y: f32 = 540.0 * HUD_SCALE;
+/// Menu vertical centre: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:742` `Position = new Vector2(Engine.Width, Engine.Height) / 2f;`.
+pub const CENTER_X: f32 = 960.0 * HUD_SCALE;
+/// Menu horizontal centre: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:742` `Position = new Vector2(Engine.Width, Engine.Height) / 2f;`.
+pub const CENTER_Y: f32 = 540.0 * HUD_SCALE;
+
+/// Vanilla `Wiggler` state for one `TextMenu.Item`.
+///
+/// `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:766` `Add(item.ValueWiggler = Wiggler.Create(0.25f, 3f));`
+/// `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:768` `item.ValueWiggler.UseRawDeltaTime = (item.SelectWiggler.UseRawDeltaTime = true);`
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Wiggler {
+    /// Seconds elapsed since `Start()`, or -1 when inactive.
+    timer: f32,
+}
+
+impl Wiggler {
+    /// Start the wiggle: `references/Celeste.exe.cs.d/Monocle/Wiggler.cs:64` `public void Start()`.
+    pub fn start(&mut self) {
+        self.timer = 0.0;
+    }
+
+    /// Advance with raw (unscaled) delta time.
+    pub fn update(&mut self, dt: f32) {
+        if self.timer >= 0.0 {
+            self.timer += dt;
+            if self.timer >= WIGGLER_DURATION {
+                self.timer = -1.0;
+            }
+        }
+    }
+
+    /// Seconds elapsed since the wiggle started, or 0 when inactive.
+    pub fn elapsed(&self) -> f32 {
+        self.timer.max(0.0)
+    }
+
+    /// The wiggle offset, in [0, 1]: `references/Celeste.exe.cs.d/Monocle/Wiggler.cs:59`
+    /// `public float Value => ...`.
+    pub fn value(&self) -> f32 {
+        if self.timer < 0.0 {
+            return 0.0;
+        }
+        let t = (self.timer / WIGGLER_DURATION).clamp(0.0, 1.0);
+        (t * PI * 2.0 * WIGGLER_FREQUENCY).sin() * (1.0 - t)
+    }
+}
+
+/// Scale a vanilla colour by `alpha` (`references/Celeste.exe.cs.d/Celeste/TextMenu.cs:147`
+/// `float alpha = Container.Alpha;`).
+pub fn with_alpha(color: [f32; 4], alpha: f32) -> [f32; 4] {
+    [
+        color[0] * alpha,
+        color[1] * alpha,
+        color[2] * alpha,
+        color[3] * alpha,
+    ]
+}
 
 /// One row of a menu.
 ///
@@ -179,72 +276,91 @@ pub struct Item {
     ///
     /// Vanilla `Disabled` rows are still drawn, in a dim colour.
     pub disabled: bool,
+    /// Whether the row contributes to `LeftColumnWidth` / `RightColumnWidth`.
+    ///
+    /// `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:26` `public bool IncludeWidthInMeasurement = true;`.
+    pub include_width_in_measurement: bool,
+    /// Selection-change wiggle: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:32` `public Wiggler SelectWiggler;`.
+    pub select_wiggler: Wiggler,
+    /// Option-value-change wiggle: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:34` `public Wiggler ValueWiggler;`.
+    pub value_wiggler: Wiggler,
+    /// Elapsed raw time used by the highlighted arrow sine: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:294` `sine += Engine.RawDeltaTime;`.
+    pub sine: f32,
+    /// Last option-step direction: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:244` `lastDir = -1;`.
+    pub last_dir: i32,
+    /// Whether the row draws over all other rows: `references/Celeste.exe.cs.d/Celeste/TextMenu.cs:28` `public bool AboveAll;`.
+    pub above_all: bool,
 }
 
 impl Item {
+    /// A plain row, with vanilla's default flags.
+    fn base(kind: Kind, selectable: bool) -> Self {
+        Item {
+            kind,
+            selectable,
+            visible: true, // references/Celeste.exe.cs.d/Celeste/TextMenu.cs:22 `public bool Visible = true;`
+            disabled: false,
+            include_width_in_measurement: true, // references/Celeste.exe.cs.d/Celeste/TextMenu.cs:26 `public bool IncludeWidthInMeasurement = true;`
+            select_wiggler: Wiggler::default(),
+            value_wiggler: Wiggler::default(),
+            sine: 0.0,
+            last_dir: 0,
+            above_all: false, // references/Celeste.exe.cs.d/Celeste/TextMenu.cs:28 `public bool AboveAll;`
+        }
+    }
+
     /// A header row (not selectable).
     pub fn header(text: impl Into<String>) -> Self {
-        Item {
-            kind: Kind::Header { text: text.into() },
-            selectable: false,
-            visible: true,
-            disabled: false,
-        }
+        let mut item = Self::base(Kind::Header { text: text.into() }, false);
+        item.include_width_in_measurement = false; // references/Celeste.exe.cs.d/Celeste/TextMenu.cs:134 `IncludeWidthInMeasurement = false;`
+        item
     }
 
     /// A sub-header row (not selectable).
     pub fn sub_header(text: impl Into<String>, top_padding: bool) -> Self {
-        Item {
-            kind: Kind::SubHeader {
+        Self::base(
+            Kind::SubHeader {
                 text: text.into(),
                 top_padding,
             },
-            selectable: false,
-            visible: true,
-            disabled: false,
-        }
+            false, // references/Celeste.exe.cs.d/Celeste/TextMenu.cs:166 `Selectable = false;`
+        )
     }
 
     /// A button row.
     pub fn button(text: impl Into<String>, action: Option<Action>) -> Self {
-        Item {
-            kind: Kind::Button {
+        Self::base(
+            Kind::Button {
                 text: text.into(),
                 action,
-                confirm_sfx: Some("event:/ui/main/button_select"),
+                confirm_sfx: Some("event:/ui/main/button_select"), // references/Celeste.exe.cs.d/Celeste/TextMenu.cs:548 `public string ConfirmSfx = "event:/ui/main/button_select";`
             },
-            selectable: true,
-            visible: true,
-            disabled: false,
-        }
+            true, // references/Celeste.exe.cs.d/Celeste/TextMenu.cs:557 `Selectable = true;`
+        )
     }
 
     /// An option row: a label with a list of values.
     pub fn option(text: impl Into<String>, values: Vec<String>, index: usize) -> Self {
-        Item {
-            kind: Kind::Option {
+        Self::base(
+            Kind::Option {
                 text: text.into(),
                 values,
                 index,
                 action: None,
             },
-            selectable: true,
-            visible: true,
-            disabled: false,
-        }
+            true,
+        )
     }
 
     /// A row that opens another menu.
     pub fn sub_menu(text: impl Into<String>, menu: Menu) -> Self {
-        Item {
-            kind: Kind::SubMenu {
+        Self::base(
+            Kind::SubMenu {
                 text: text.into(),
                 menu: Box::new(menu),
             },
-            selectable: true,
-            visible: true,
-            disabled: false,
-        }
+            true,
+        )
     }
 
     /// Mark the row as not choosable, but still drawn.
@@ -274,6 +390,9 @@ impl Item {
     ///
     /// Vanilla `Hoverable`: selectable, visible and not disabled.
     pub fn hoverable(&self) -> bool {
+        // references/Celeste.exe.cs.d/Celeste/TextMenu.cs:46 `public bool Hoverable`
+        // references/Celeste.exe.cs.d/Celeste/TextMenu.cs:50 `if (Selectable && Visible)`
+        // references/Celeste.exe.cs.d/Celeste/TextMenu.cs:52 `return !Disabled;`
         self.selectable && self.visible && !self.disabled
     }
 
@@ -631,12 +750,6 @@ impl Item {
         }
     }
 }
-
-/// The font line height in the base 320x180 space.
-///
-/// The pico-8 sheet has 5px glyphs in a 6px cell (`crates/game/src/overlay.rs`), which is
-/// what the engine draws with; vanilla uses its own font at a different size.
-const LINE_HEIGHT: f32 = 6.0;
 
 /// Approximate width of a label in the base space.
 ///

@@ -62,6 +62,8 @@ mlua = { version = "0.10", features = ["luajit", "vendored", "serialize", "send"
 # Rendering
 wgpu = "24"
 winit = "0.30"
+# winit's ControlFlow::WaitUntil uses web_time::Instant on wasm32
+web-time = "1.1"
 # Editor UI (egui 0.31 <-> wgpu 24, aligned with the render crate)
 egui = "0.31"
 egui-wgpu = "0.31"

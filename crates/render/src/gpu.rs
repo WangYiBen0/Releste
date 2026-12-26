@@ -188,6 +188,13 @@ pub struct GpuRenderer {
     /// Kept alive because `world_view` and the blit bind group hold views into it.
     world_target: wgpu::Texture,
     world_view: wgpu::TextureView,
+    /// Offscreen 320x180 target holding the precomputed darkening and bloom glow
+    /// for this frame, so the expensive lighting pass runs at world resolution.
+    lit_target: wgpu::Texture,
+    lit_view: wgpu::TextureView,
+    /// Pipeline running the lighting/bloom shader over `lit_target`.
+    blit_light_pipeline: wgpu::RenderPipeline,
+    blit_light_bind_group: wgpu::BindGroup,
     /// Pipeline that draws `world_target` into the swapchain, letterboxed.
     blit_pipeline: wgpu::RenderPipeline,
     blit_bind_group: wgpu::BindGroup,
@@ -201,8 +208,10 @@ pub struct GpuRenderer {
     blit_occlusion_buffer: wgpu::Buffer,
     blit_tiles_buffer: wgpu::Buffer,
     blit_tiles_capacity: usize,
-    /// Kept so the bind group can be rebuilt when the occluder buffer grows.
+    /// Kept so the blit bind group can be rebuilt.
     blit_layout: wgpu::BindGroupLayout,
+    /// Kept so the lighting bind group can be rebuilt when the occluder buffer grows.
+    blit_light_layout: wgpu::BindGroupLayout,
 
     // ---- HiDef 3D pipeline (vanilla Engine.cs:116-118) -------------------------
     /// Indexed by [Shading::index()][CullMode::index()].
@@ -751,6 +760,22 @@ impl GpuRenderer {
         });
         let world_view = world_target.create_view(&wgpu::TextureViewDescriptor::default());
 
+        let lit_target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("lit-target"),
+            size: world_extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let lit_view = lit_target.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let blit_light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("blit-light-shader"),
+            source: wgpu::ShaderSource::Wgsl(BLIT_LIGHT_WGSL.into()),
+        });
         let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("blit-shader"),
             source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()),
@@ -788,16 +813,33 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        // The lighting pass samples only the lights/occlusion bindings; the blit
+        // samples world_target and lit_target.
+        let blit_light_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blit-light-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
@@ -807,7 +849,7 @@ impl GpuRenderer {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 4,
+                    binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
@@ -817,7 +859,7 @@ impl GpuRenderer {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 5,
+                    binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -874,18 +916,28 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: blit_rect_buffer.as_entire_binding(),
+                    resource: wgpu::BindingResource::TextureView(&lit_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
+                    resource: blit_rect_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let blit_light_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("blit-light-bind-group"),
+            layout: &blit_light_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
                     resource: blit_lights_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 4,
+                    binding: 1,
                     resource: blit_occlusion_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 5,
+                    binding: 2,
                     resource: blit_tiles_buffer.as_entire_binding(),
                 },
             ],
@@ -895,6 +947,12 @@ impl GpuRenderer {
             bind_group_layouts: &[&blit_bgl],
             push_constant_ranges: &[],
         });
+        let blit_light_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("blit-light-pipeline-layout"),
+                bind_group_layouts: &[&blit_light_bgl],
+                push_constant_ranges: &[],
+            });
         let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("blit-pipeline"),
             layout: Some(&blit_layout),
@@ -910,6 +968,31 @@ impl GpuRenderer {
             fragment: Some(wgpu::FragmentState {
                 module: &blit_shader,
                 entry_point: Some("fs_blit"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+        let blit_light_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blit-light-pipeline"),
+            layout: Some(&blit_light_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &blit_light_shader,
+                entry_point: Some("vs_blit_light"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &blit_light_shader,
+                entry_point: Some("fs_blit_light"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -1155,6 +1238,10 @@ impl GpuRenderer {
             clear_color: wgpu::Color::BLACK,
             world_target,
             world_view,
+            lit_target,
+            lit_view,
+            blit_light_pipeline,
+            blit_light_bind_group,
             blit_pipeline,
             blit_bind_group,
             blit_sampler,
@@ -1164,6 +1251,7 @@ impl GpuRenderer {
             blit_tiles_buffer,
             blit_tiles_capacity,
             blit_layout: blit_bgl,
+            blit_light_layout: blit_light_bgl,
             mesh3d_pipelines,
             mesh3d_uniform_buffer,
             mesh3d_uniform_bind_group,
@@ -1208,18 +1296,28 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: self.blit_rect_buffer.as_entire_binding(),
+                    resource: wgpu::BindingResource::TextureView(&self.lit_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
+                    resource: self.blit_rect_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        self.blit_light_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("blit-light-bind-group"),
+            layout: &self.blit_light_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
                     resource: self.blit_lights_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 4,
+                    binding: 1,
                     resource: self.blit_occlusion_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 5,
+                    binding: 2,
                     resource: self.blit_tiles_buffer.as_entire_binding(),
                 },
             ],
@@ -1738,6 +1836,29 @@ impl GpuRenderer {
             }
         }
 
+        // Upload lighting data, then precompute darkening/glow at 320x180.
+        self.write_lighting(lighting, camera);
+        self.write_occluders(&lighting.occluders);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("blit-light-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.lit_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.blit_light_pipeline);
+            pass.set_bind_group(0, &self.blit_light_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
         // ---- Pass 2: blit the world target into the letterboxed game rect --------
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1772,9 +1893,6 @@ impl GpuRenderer {
             ];
             self.queue
                 .write_buffer(&self.blit_rect_buffer, 0, bytemuck::cast_slice(&rect));
-            self.write_lighting(lighting, camera);
-            // The occluder grid travels with the lights: both describe the same frame.
-            self.write_occluders(&lighting.occluders);
             pass.set_pipeline(&self.blit_pipeline);
             pass.set_bind_group(0, &self.blit_bind_group, &[]);
             pass.draw(0..3, 0..1);
@@ -1862,6 +1980,7 @@ impl GpuRenderer {
     /// crisp instead of blurring the grid the target exists to protect.
     pub fn blit_keeps_pixels_crisp(&self) -> bool {
         let _ = &self.blit_sampler;
+        let _ = &self.lit_target;
         true
     }
 
@@ -2092,12 +2211,148 @@ impl GpuRenderer {
     }
 }
 
-/// Blit shader: sample the 320x180 world target into the letterboxed game rect.
-///
-/// The vertex stage synthesises a full-screen triangle from `vertex_index`, so no
-/// vertex buffer is needed; the fragment stage maps the visible rect in NDC to
-/// `0..1` UV and samples with a nearest sampler, which is what keeps every source
-/// pixel a crisp square instead of a smeared one.
+/// Lighting pass shader: precompute the darkening and bloom glow at the 320x180
+/// world resolution into `lit_target`.
+const BLIT_LIGHT_WGSL: &str = r#"
+// Lighting and BloomPoint composite, evaluated at the 320x180 world resolution
+// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:179-217) instead of per
+// display pixel. This keeps the light/blur math independent of window size and
+// avoids doing the 64-light + occlusion loop millions of times per second on
+// software renderers or high-DPI displays.
+struct Lights {
+    // w = alpha (AreaData.DarknessAlpha).
+    darkness: vec4<f32>,
+    // xy = world position of the screen's top-left corner (the camera's top-left).
+    camera: vec4<f32>,
+    // (x, y, start_radius, end_radius) per light, world space.
+    geometry: array<vec4<f32>, 64>,
+    // xyz = linear colour already scaled by the light's own alpha.
+    colour: array<vec4<f32>, 64>,
+    // (x, y, radius, alpha) per BloomPoint.
+    bloom: array<vec4<f32>, 64>,
+};
+@group(0) @binding(0) var<uniform> u_lights: Lights;
+
+struct Occlusion {
+    origin: vec4<f32>,
+    size: vec4<f32>,
+};
+@group(0) @binding(1) var<uniform> u_occlusion: Occlusion;
+@group(0) @binding(2) var<storage, read> u_tiles: array<u32>;
+
+fn tile_solid(p: vec2<f32>) -> bool {
+    let size = u_occlusion.size.xy;
+    if (size.x <= 0.0 || size.y <= 0.0) {
+        return false;
+    }
+    let tile = max(u_occlusion.origin.z, 0.001);
+    let local = (p - u_occlusion.origin.xy) / tile;
+    if (local.x < 0.0 || local.y < 0.0 || local.x >= size.x || local.y >= size.y) {
+        return false;
+    }
+    let index = u32(local.y) * u32(size.x) + u32(local.x);
+    return u_tiles[index] != 0u;
+}
+
+const RAY_STEPS: u32 = 24u;
+fn visible(eye: vec2<f32>, dest: vec2<f32>) -> bool {
+    if (u_occlusion.size.x <= 0.0) {
+        return true;
+    }
+    let delta = dest - eye;
+    let tile = max(u_occlusion.origin.z, 0.001);
+    let steps = clamp(u32(length(delta) / tile * 2.0), 4u, RAY_STEPS);
+    for (var s: u32 = 1u; s < steps; s = s + 1u) {
+        if (tile_solid(eye + delta * (f32(s) / f32(steps)))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn light_at(world: vec2<f32>) -> vec3<f32> {
+    var lit = vec3<f32>(0.0, 0.0, 0.0);
+    for (var i: u32 = 0u; i < 64u; i = i + 1u) {
+        let g = u_lights.geometry[i];
+        let end_r = g.w;
+        if (end_r < 2.0) {
+            continue;
+        }
+        let d = distance(world, g.xy);
+        if (d >= end_r) {
+            continue;
+        }
+        if (!visible(g.xy, world)) {
+            continue;
+        }
+        let start_r = g.z;
+        let span = end_r - start_r;
+        var t = 1.0;
+        if (span > 0.0 && d > start_r) {
+            t = 1.0 - (d - start_r) / span;
+        }
+        lit = max(lit, u_lights.colour[i].xyz * t);
+    }
+    return lit;
+}
+
+const BLUR_RADIUS: f32 = 2.0;
+fn blur_light(center: vec3<f32>, world: vec2<f32>) -> vec3<f32> {
+    var acc = center * (6.0 * 6.0);
+    let offsets = array<vec2<f32>, 4>(
+        vec2<f32>(BLUR_RADIUS, 0.0),
+        vec2<f32>(-BLUR_RADIUS, 0.0),
+        vec2<f32>(0.0, BLUR_RADIUS),
+        vec2<f32>(0.0, -BLUR_RADIUS),
+    );
+    let weights = array<f32, 4>(4.0, 4.0, 4.0, 4.0);
+    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+        acc += light_at(world + offsets[k]) * (weights[k] * 6.0);
+    }
+    return acc / 256.0;
+}
+
+@vertex
+fn vs_blit_light(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    var positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    return vec4<f32>(positions[index], 0.0, 1.0);
+}
+
+// Writes the darkening amount only (alpha * (1 - lightMap)), which the blit
+// subtracts from every display pixel. BloomPoint is additive and does not
+// depend on the destination colour, so it is applied once here too.
+@fragment
+fn fs_blit_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    // @builtin(position) is the texel centre (0.5, 0.5), while the world target's
+    // top-left texel is at camera.xy; subtract 0.5 so texels align with world pixels.
+    let world = u_lights.camera.xy + vec2<f32>(pos.x - 0.5, pos.y - 0.5);
+    var dark = vec3<f32>(0.0, 0.0, 0.0);
+    if (u_lights.darkness.w > 0.0) {
+        let lit = blur_light(light_at(world), world);
+        dark = u_lights.darkness.w * (vec3<f32>(1.0, 1.0, 1.0) - lit);
+    }
+    var glow = 0.0;
+    for (var j: u32 = 0u; j < 64u; j = j + 1u) {
+        let b = u_lights.bloom[j];
+        if (b.z <= 0.0 || b.w <= 0.0) {
+            continue;
+        }
+        let d2 = distance(world, b.xy);
+        if (d2 >= b.z) {
+            continue;
+        }
+        glow += (1.0 - d2 / b.z) * b.w;
+    }
+    // rgb = darkening to subtract, alpha = additive glow (white) stored for the blit.
+    return vec4<f32>(dark, glow);
+}
+"#;
+
+/// Blit the lit 320x180 world texture into the letterboxed game rect.
 const BLIT_WGSL: &str = r#"
 struct BlitOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -2106,12 +2361,13 @@ struct BlitOut {
 
 @group(0) @binding(0) var t_world: texture_2d<f32>;
 @group(0) @binding(1) var s_world: sampler;
+@group(0) @binding(2) var t_lit: texture_2d<f32>;
 
 // The letterboxed game rect, in NDC: (min_x, min_y, max_x, max_y).
 struct BlitRect {
     rect: vec4<f32>,
 };
-@group(0) @binding(2) var<uniform> u_rect: BlitRect;
+@group(0) @binding(3) var<uniform> u_rect: BlitRect;
 
 @vertex
 fn vs_blit(@builtin(vertex_index) index: u32) -> BlitOut {
@@ -2135,162 +2391,15 @@ fn vs_blit(@builtin(vertex_index) index: u32) -> BlitOut {
     out.uv = vec2<f32>((p.x + 1.0) * 0.5, 1.0 - (p.y + 1.0) * 0.5);
     return out;
 }
-//
-// This replaces vanilla's rasterised 320x180 light buffer
-// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:179-217) with the same maths
-// done in the composite. `result = gameplay - alpha * (1 - lightMap)`, where lightMap
-// is the per-channel **max** over the lights (GradientBlendState's BlendFunction.Max,
-// references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:26-34) and the `1 -` is the
-// InvertDither + ReverseSubtract pair
-// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:574-577).
-//
-// A light contributes `color * clamp(1 - (d - start) / (end - start), 0, 1)`: the linear
-// ramp vanilla interpolates between its start and end rings
-// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:475-494).
-struct Lights {
-    // w = alpha (AreaData.DarknessAlpha); xyz unused, kept for alignment.
-    darkness: vec4<f32>,
-    // xy = world position of the screen's top-left corner (the camera's top-left), so a
-    // light centre in world space can be compared against the fragment's screen position.
-    camera: vec4<f32>,
-    // (x, y, start_radius, end_radius) per light, world space.
-    geometry: array<vec4<f32>, 64>,
-    // xyz = linear colour already scaled by the light's own alpha.
-    colour: array<vec4<f32>, 64>,
-    // (x, y, radius, alpha) per BloomPoint: the additive glow a lamp actually uses.
-    bloom: array<vec4<f32>, 64>,
-};
-@group(0) @binding(3) var<uniform> u_lights: Lights;
-
-// ---- Occlusion -------------------------------------------------------------
-//
-// Vanilla walks its `LightOcclude` components and the level's solid tile grid and
-// rasterises the exposed edges into the light buffer's alpha with a Min blend
-// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:269-427, OccludeBlendState at
-// :36-44). This engine has no `LightOcclude` component, but it has the same solid tile
-// data vanilla scans, so the tile grid itself is the occluder: a ray that crosses a solid
-// tile before reaching the fragment contributes no light. Equivalence, not a port of the
-// strip rasteriser.
-struct Occlusion {
-    // xy = grid origin (world px), z = tile size, w = unused.
-    origin: vec4<f32>,
-    // xy = grid size in tiles.
-    size: vec4<f32>,
-};
-@group(0) @binding(4) var<uniform> u_occlusion: Occlusion;
-
-// 1 = solid, 0 = empty, row-major. A plain `u32` array rather than a texture so the
-// sampling stays exact at any grid size.
-@group(0) @binding(5) var<storage, read> u_tiles: array<u32>;
-
-fn tile_solid(p: vec2<f32>) -> bool {
-    let size = u_occlusion.size.xy;
-    if (size.x <= 0.0 || size.y <= 0.0) {
-        return false;
-    }
-    let tile = max(u_occlusion.origin.z, 0.001);
-    let local = (p - u_occlusion.origin.xy) / tile;
-    if (local.x < 0.0 || local.y < 0.0 || local.x >= size.x || local.y >= size.y) {
-        return false;
-    }
-    let index = u32(local.y) * u32(size.x) + u32(local.x);
-    return u_tiles[index] != 0u;
-}
-
-// Whether `to` is visible from `from` through the tile grid.
-const RAY_STEPS: u32 = 24u;
-// `from` and `target` are WGSL reserved words, hence `eye` and `dest`.
-fn visible(eye: vec2<f32>, dest: vec2<f32>) -> bool {
-    if (u_occlusion.size.x <= 0.0) {
-        return true; // no occluder data: behave like the unoccluded build
-    }
-    let delta = dest - eye;
-    let tile = max(u_occlusion.origin.z, 0.001);
-    // Two samples per tile of travel, capped: fine enough that an 8px wall cannot fit
-    // between two consecutive samples.
-    let steps = clamp(u32(length(delta) / tile * 2.0), 4u, RAY_STEPS);
-    for (var s: u32 = 1u; s < steps; s = s + 1u) {
-        if (tile_solid(eye + delta * (f32(s) / f32(steps)))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// The light contribution at one world point, before blurring.
-fn light_at(world: vec2<f32>) -> vec3<f32> {
-    var lit = vec3<f32>(0.0, 0.0, 0.0);
-    for (var i: u32 = 0u; i < 64u; i = i + 1u) {
-        let g = u_lights.geometry[i];
-        let end_r = g.w;
-        if (end_r < 2.0) {
-            continue; // vanilla skips these (LightingRenderer.cs:202)
-        }
-        let d = distance(world, g.xy);
-        if (d >= end_r) {
-            continue;
-        }
-        if (!visible(g.xy, world)) {
-            continue; // a wall between the light and this pixel
-        }
-        let start_r = g.z;
-        let span = end_r - start_r;
-        var t = 1.0;
-        if (span > 0.0 && d > start_r) {
-            t = 1.0 - (d - start_r) / span;
-        }
-        lit = max(lit, u_lights.colour[i].xyz * t);
-    }
-    return lit;
-}
-
-// Gaussian blur of the light buffer
-// (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:216 `GaussianBlur.Blur((RenderTarget2D)GameplayBuffers.Light, GameplayBuffers.TempA, GameplayBuffers.Light);`).
-//
-// Vanilla blurs a 320x180 four-channel target with two separable passes. This samples the
-// light function on a 5x5 cross in world space instead: no intermediate target, but only
-// 9 taps and a fixed 2px radius, so the outer edge is softened a little less than vanilla's
-// blur would. Declared deviation, not claimed equivalent.
-const BLUR_RADIUS: f32 = 2.0;
-fn blur_light(center: vec3<f32>, world: vec2<f32>) -> vec3<f32> {
-    // 1-4-6-4-1 binomial weights along each axis, normalised (sum 16 per axis).
-    var acc = center * (6.0 * 6.0);
-    let offsets = array<vec2<f32>, 4>(
-        vec2<f32>(BLUR_RADIUS, 0.0),
-        vec2<f32>(-BLUR_RADIUS, 0.0),
-        vec2<f32>(0.0, BLUR_RADIUS),
-        vec2<f32>(0.0, -BLUR_RADIUS),
-    );
-    let weights = array<f32, 4>(4.0, 4.0, 4.0, 4.0);
-    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
-        acc += light_at(world + offsets[k]) * (weights[k] * 6.0);
-    }
-    return acc / 256.0;
-}
-
 @fragment
 fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
     var color = textureSample(t_world, s_world, in.uv);
-    let world = u_lights.camera.xy + vec2<f32>(in.uv.x, in.uv.y) * vec2<f32>(320.0, 180.0);
-    if (u_lights.darkness.w > 0.0) {
-        let lit = blur_light(light_at(world), world);
-        // Unlit pixels lose the full alpha, fully lit ones lose nothing.
-        color = vec4<f32>(max(color.rgb - u_lights.darkness.w * (1.0 - lit), vec3<f32>(0.0)), color.a);
-    }
-    // BloomPoint: an additive glow, which is how a lamp is visible in vanilla
-    // (Lamp.cs:18 adds a BloomPoint, not a VertexLight).
-    for (var j: u32 = 0u; j < 64u; j = j + 1u) {
-        let b = u_lights.bloom[j];
-        if (b.z <= 0.0 || b.w <= 0.0) {
-            continue;
-        }
-        let d2 = distance(world, b.xy);
-        if (d2 >= b.z) {
-            continue;
-        }
-        let glow = (1.0 - d2 / b.z) * b.w;
-        color = vec4<f32>(color.rgb + vec3<f32>(glow, glow, glow), color.a);
-    }
+    let lit = textureSample(t_lit, s_world, in.uv);
+    // Subtract the precomputed darkening and add the bloom glow.
+    color = vec4<f32>(
+        max(color.rgb - lit.rgb, vec3<f32>(0.0)) + lit.a * vec3<f32>(1.0, 1.0, 1.0),
+        color.a,
+    );
     return color;
 }
 "#;
@@ -2965,6 +3074,180 @@ mod tests {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+    }
+
+    /// The lighting and blit shader pair must compile together against the
+    /// bind group layouts used by `GpuRenderer`.
+    #[test]
+    fn blit_light_and_blit_shaders_compile() {
+        let instance = new_instance();
+        let Some(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })) else {
+            eprintln!("no wgpu adapter available; skipping blit shader validation");
+            return;
+        };
+        let (device, _queue) = block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some("releste-blit-shader-check"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::downlevel_defaults(),
+                memory_hints: wgpu::MemoryHints::Performance,
+            },
+            None,
+        ))
+        .expect("request device");
+
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let light_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("blit-light-shader"),
+            source: wgpu::ShaderSource::Wgsl(BLIT_LIGHT_WGSL.into()),
+        });
+        let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("blit-shader"),
+            source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()),
+        });
+
+        let blit_light_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blit-light-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blit-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("blit-light-pipeline-layout"),
+            bind_group_layouts: &[&blit_light_bgl],
+            push_constant_ranges: &[],
+        });
+        let _ = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blit-light-test"),
+            layout: Some(&light_layout),
+            vertex: wgpu::VertexState {
+                module: &light_shader,
+                entry_point: Some("vs_blit_light"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &light_shader,
+                entry_point: Some("fs_blit_light"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+
+        let blit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("blit-pipeline-layout"),
+            bind_group_layouts: &[&blit_bgl],
+            push_constant_ranges: &[],
+        });
+        let _ = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blit-test"),
+            layout: Some(&blit_layout),
+            vertex: wgpu::VertexState {
+                module: &blit_shader,
+                entry_point: Some("vs_blit"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &blit_shader,
+                entry_point: Some("fs_blit"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),

@@ -49,6 +49,8 @@ pub struct PipelineReport {
     pub sprites: usize,
     pub dialogs: usize,
     pub dialog_entries: usize,
+    /// Number of font definitions produced (`Dialog/Fonts/*.fnt` -> `fonts/*.font`).
+    pub fonts: usize,
     pub maps: usize,
     pub rooms: usize,
     pub entities: usize,
@@ -105,6 +107,9 @@ impl Pipeline {
         }
         if self.wants("dialog") {
             self.convert_dialogs()?;
+        }
+        if self.wants("fonts") {
+            self.convert_fonts()?;
         }
         if self.wants("maps") {
             self.convert_maps()?;
@@ -616,6 +621,126 @@ impl Pipeline {
         Ok(())
     }
 
+    // ---------- Fonts ----------
+
+    /// `Dialog/Fonts/*.fnt` -> `fonts/<stem>.font` + page PNGs.
+    ///
+    /// Each page declared by the BMFont is resolved in one of two ways:
+    /// - If `<source>/Dialog/Fonts/<page file>` exists (chinese, japanese, korean, russian),
+    ///   it is copied verbatim next to the `.font`.
+    /// - Otherwise the page is treated as embedded in the Gui atlas: the sprite named after
+    ///   the page file stem (for example `renogare64_0`) is looked up in `Gui.meta`'s
+    ///   `Gui0` texture group and cropped out of `Gui0.data` into a `scale_w x scale_h`
+    ///   transparent-padded RGBA image (premultiplied alpha preserved byte for byte).
+    ///
+    /// If any page of a font cannot be resolved, the font is skipped with a warning so the
+    /// runtime never observes a dangling page reference. The `.font` is written only after
+    /// every page has been written.
+    fn convert_fonts(&mut self) -> Result<(), PipelineError> {
+        let dir = self.config.source.join("Dialog/Fonts");
+        if !dir.is_dir() {
+            self.report
+                .warn(format!("fonts dir not found: {}", dir.display()));
+            return Ok(());
+        }
+
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map_err(|e| PipelineError::io(dir.display(), e))?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "fnt"))
+            .collect();
+        files.sort();
+
+        // Lazily decoded Gui atlas for pages that are not standalone PNGs.
+        let mut gui: Option<(AtlasBuild, DecodedTexture)> = None;
+
+        for file in files {
+            let font = crate::font::BmFont::from_file(&file)?;
+            let stem = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "unknown".into());
+
+            let mut pages_ok = true;
+            for page in &font.pages {
+                let src_page = dir.join(&page.file);
+                if src_page.is_file() {
+                    self.copy_exact(&src_page, &format!("fonts/{}", page.file))?;
+                    continue;
+                }
+
+                let sprite_name = page.file.strip_suffix(".png").unwrap_or(&page.file);
+                if gui.is_none() {
+                    match load_gui_atlas(&self.config.source) {
+                        Ok(loaded) => gui = Some(loaded),
+                        Err(reason) => {
+                            self.report.warn(format!(
+                                "font `{}`: page `{}` not found at {} and Gui atlas unavailable: {reason}; skipping font",
+                                file.display(),
+                                page.file,
+                                src_page.display()
+                            ));
+                            pages_ok = false;
+                            break;
+                        }
+                    }
+                }
+
+                let (build, decoded) = gui.as_ref().expect("loaded above");
+                let rect = find_gui_sprite(build, "Gui0", sprite_name);
+                let Some(sprite) = rect else {
+                    self.report.warn(format!(
+                        "font `{}`: page `{}` not found at {} and sprite `{}` is missing from Gui0; skipping font",
+                        file.display(),
+                        page.file,
+                        src_page.display(),
+                        sprite_name
+                    ));
+                    pages_ok = false;
+                    break;
+                };
+
+                let (x, y, w, h) = (
+                    sprite.x.max(0) as u32,
+                    sprite.y.max(0) as u32,
+                    sprite.w.max(0) as u32,
+                    sprite.h.max(0) as u32,
+                );
+                let rgba = crate::font::crop_page(
+                    font.scale_w,
+                    font.scale_h,
+                    decoded.width,
+                    decoded.height,
+                    &decoded.rgba,
+                    (x, y, w, h),
+                );
+                let page_tex = DecodedTexture {
+                    width: font.scale_w,
+                    height: font.scale_h,
+                    rgba,
+                };
+                let rel = PathBuf::from(format!("fonts/{}", page.file));
+                write_png(&self.safe_out(&rel)?, &page_tex)?;
+            }
+
+            if !pages_ok {
+                continue;
+            }
+
+            let rel = PathBuf::from(format!("fonts/{stem}.font"));
+            let out = self.safe_out(&rel)?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| PipelineError::io(parent.display(), e))?;
+            }
+            let toml_text = font.to_toml()?;
+            std::fs::write(&out, toml_text).map_err(|e| PipelineError::io(out.display(), e))?;
+            self.report.fonts += 1;
+        }
+        Ok(())
+    }
+
     // ---------- Maps ----------
 
     fn convert_maps(&mut self) -> Result<(), PipelineError> {
@@ -918,6 +1043,37 @@ fn write_png(to: &Path, tex: &DecodedTexture) -> Result<(), PipelineError> {
             path: to.display().to_string(),
             source,
         })
+}
+
+/// Decode `Graphics/Atlases/Gui.meta` and its `Gui0` texture payload.
+///
+/// Returns a human-readable reason on failure so the caller can turn it into a warning.
+fn load_gui_atlas(source: &Path) -> Result<(AtlasBuild, DecodedTexture), String> {
+    let meta = source.join("Graphics/Atlases/Gui.meta");
+    let build = AtlasBuild::from_file(&meta).map_err(|e| e.to_string())?;
+    let texture = build
+        .textures
+        .iter()
+        .find(|tex| tex.name == "Gui0")
+        .ok_or_else(|| format!("texture group `Gui0` not found in {}", meta.display()))?;
+    let data_path = texture.source.path().to_path_buf();
+    let decoded = data::decode_file(&data_path).map_err(|e| e.to_string())?;
+    Ok((build, decoded))
+}
+
+/// Look up one sprite by exact name inside a named texture group.
+fn find_gui_sprite<'a>(
+    build: &'a AtlasBuild,
+    group: &str,
+    sprite: &str,
+) -> Option<&'a crate::atlas::SpriteRegion> {
+    build
+        .textures
+        .iter()
+        .find(|tex| tex.name == group)?
+        .sprites
+        .iter()
+        .find(|region| region.name == sprite)
 }
 
 /// Relative path of one sprite's own payload inside a PackerNoAtlas group directory.

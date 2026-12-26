@@ -12,10 +12,12 @@
 //! - [`main_menu`]: the start screen's main menu, vanilla
 //!   [`OuiMainMenu`](references/Celeste.exe.cs.d/Celeste/OuiMainMenu.cs).
 //! - [`level_select`]: the map picker, the engine's stand-in for vanilla's chapter select.
+//! - [`vanilla_font`]: runtime BMFont glyphs from vanilla's Chinese dialog font.
 //!
 //! The console is *not* here: it has no window dependency and is shared with the headless
 //! command channel, so it lives in [`crate::console`].
 
+pub(crate) mod dialog_font;
 pub mod level_select;
 pub mod main_menu;
 pub mod pause;
@@ -24,6 +26,7 @@ pub mod stack;
 // and `pause` each use a different subset, so some items have no caller yet.
 #[allow(dead_code)]
 pub mod textmenu;
+pub mod vanilla_font;
 
 pub use stack::UiStack;
 
@@ -58,4 +61,16 @@ pub trait MenuSurface {
 
     /// Step the highlighted option right.
     fn right(&mut self) -> Option<textmenu::Outcome>;
+
+    /// Emit this screen's HUD draws, in vanilla 1920x1080 coordinates, above the
+    /// background scene. Screens whose rendering is shared through `overlay.rs`
+    /// leave this at `None`.
+    fn render(
+        &self,
+        _out: &mut Vec<releste_render::SpriteDraw>,
+        _atlas: &releste_render::SpriteAtlas,
+        _gpu: &releste_render::GpuRenderer,
+        _font: &vanilla_font::VanillaFont,
+    ) {
+    }
 }

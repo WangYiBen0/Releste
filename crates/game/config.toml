@@ -43,3 +43,8 @@ screen_shake = "full"
 # instead of falling out of it (vanilla `SaveData.Instance.Assists.Invincible`,
 # references/Celeste.exe.cs.d/Celeste/Assists.cs:18). Vanilla ships it off.
 invincible = false
+
+[dialog]
+# Dialog catalog to load, by its [meta] language_id (e.g. "schinese" or
+# "english"). A missing catalog warns and falls back.
+language = "schinese"

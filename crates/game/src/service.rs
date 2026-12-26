@@ -998,6 +998,7 @@ impl GameService {
         batch: &mut SpriteBatch,
         console: &crate::console::Console,
         menu: Option<&dyn crate::ui::MenuSurface>,
+        font: Option<&crate::ui::vanilla_font::VanillaFont>,
     ) {
         // The clear color comes from the map style (`<Style color=...>` -> `MapStyle::background_color`).
         gpu.set_clear_color(self.session.clear_color());
@@ -1105,7 +1106,16 @@ impl GameService {
         if self.debug_open || console.is_open() || menu.is_some() {
             let camera = Camera::at(self.camera_pos(alpha));
             let mut overlay = Vec::new();
-            crate::overlay::push_overlay(&mut overlay, self, gpu, &camera, alpha, console, menu);
+            crate::overlay::push_overlay(
+                &mut overlay,
+                self,
+                gpu,
+                &camera,
+                alpha,
+                console,
+                menu,
+                font,
+            );
             for draw in overlay {
                 if batch.push(draw).is_err() && !self.overflow_warned {
                     self.overflow_warned = true;
@@ -1127,6 +1137,31 @@ impl GameService {
         // `[render] smooth_motion = true` keeps the interpolated subpixel position instead.
         if !self.smooth_motion {
             pos = pos.floor();
+        }
+        // While the death effect is active, `PlayerDeadBody.Render` calls
+        // `deathEffect.Render()` instead of drawing the body or hair
+        // (references/Celeste.exe.cs.d/Celeste/PlayerDeadBody.cs:140-153 `deathEffect.Render();`).
+        // The effect is added at the end of the bounce, offset by `Center - Position`
+        // (references/Celeste.exe.cs.d/Celeste/PlayerDeadBody.cs:97 `Position += Vector2.UnitY * -5f;`,
+        // references/Celeste.exe.cs.d/Celeste/PlayerDeadBody.cs:102 `new DeathEffect(initialHairColor, Center - Position);`),
+        // so the centre follows the body's bounce offset and the -5f lift.
+        if self.player.is_dying() {
+            // `DeathEffect.Update`: `Percent = Calc.Approach(Percent, 1f, Engine.DeltaTime / Duration);`
+            // (references/Celeste.exe.cs.d/Celeste/DeathEffect.cs:29-45 `Percent = Calc.Approach`).
+            let ease = (Fx::from_f32(self.player.death_timer()) / crate::death_effect::DURATION)
+                .clamp(Fx::zero(), Fx::one());
+            let centre = pos + Vec2::new(Fx::zero(), Fx::from_int(-5));
+            let mut out = Vec::with_capacity(40);
+            crate::death_effect::push_draws(
+                &mut out,
+                &self.session,
+                gpu,
+                centre,
+                self.player.hair_color(),
+                ease,
+                releste_render::Layer::Player.value(),
+            );
+            return out;
         }
         // While dying or respawning the player is drawn as the dead body: vanilla
         // removes the player from the scene and draws `PlayerDeadBody` carrying the

@@ -236,6 +236,10 @@ pub struct Settings {
     /// die (`references/Celeste.exe.cs.d/Celeste/Player.cs:2865-2866`) and bounces at the level
     /// bottom instead (`references/Celeste.exe.cs.d/Celeste/Level.cs:2808-2812`).
     pub invincible: bool,
+    /// Dialog language id (the catalog's `[meta] language_id`, e.g.
+    /// `schinese`). Vanilla's `Dialog.Language`; the default matches the
+    /// reference screenshot (`references/1-MainMenu.png`).
+    pub language: String,
 }
 
 impl Settings {
@@ -246,6 +250,7 @@ impl Settings {
             smooth_motion: false,
             screen_shake: ScreenShake::Full,
             invincible: false,
+            language: "schinese".to_string(),
         }
     }
 
@@ -332,6 +337,13 @@ impl Settings {
         if let Some(invincible) = layer.render.invincible {
             self.invincible = invincible;
         }
+        // Dialog language id: an empty string is not an override, like the skin.
+        if let Some(language) = &layer.dialog.language {
+            let language = language.trim();
+            if !language.is_empty() {
+                self.language = language.to_string();
+            }
+        }
     }
 
     /// Write these settings to `file`, creating the parent directory if needed.
@@ -400,7 +412,12 @@ impl Settings {
              [render]\n\
              smooth_motion = {}\n\
              screen_shake = \"{}\"\n\
-             invincible = {}\n",
+             invincible = {}\n\
+             \n\
+             # Dialog catalog to load (the catalog's [meta] language_id, e.g.\n\
+             # schinese or english). A missing catalog warns and falls back.\n\
+             [dialog]\n\
+             language = {}\n",
             names(&self.keys.left),
             names(&self.keys.right),
             names(&self.keys.up),
@@ -416,6 +433,7 @@ impl Settings {
                 ScreenShake::Off => "off",
             },
             self.invincible,
+            quote(&self.language),
         )
     }
 }
@@ -479,6 +497,15 @@ struct SettingsToml {
     /// Rendering options.
     #[serde(default)]
     render: RenderToml,
+    /// Dialog options.
+    #[serde(default)]
+    dialog: DialogToml,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+struct DialogToml {
+    /// Dialog catalog `language_id` (e.g. `schinese`); `None` keeps the layer below.
+    language: Option<String>,
 }
 
 /// How hard the screen shakes, mirroring vanilla `ScreenshakeAmount`.
@@ -590,6 +617,7 @@ mod tests {
             vec![KeyCode::KeyZ, KeyCode::KeyV, KeyCode::ShiftLeft]
         );
         assert_eq!(builtin.skin, "", "vanilla has no reskin");
+        assert_eq!(builtin.language, "schinese", "default dialog catalog");
         // `Default` is the compiled-in layer, not a second copy of the values.
         assert_eq!(KeyBindings::default(), builtin.keys);
     }
@@ -790,6 +818,7 @@ mod tests {
             smooth_motion: false,
             screen_shake: ScreenShake::Half,
             invincible: true,
+            language: "english".to_string(),
         };
         settings.save(&file).expect("save");
         assert_eq!(Settings::load(&file), settings);

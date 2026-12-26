@@ -71,6 +71,7 @@ once per kind.
 |---|---|---|
 | Sprite / tile batching | done | `crates/render/src/batch.rs` |
 | Offscreen 320x180 + blit | done | World pixel grid survives any window size |
+| Lighting + bloom blit pass | partial | Lighting and bloom are evaluated in a 320x180 pass before the display-resolution blit (`crates/render/src/gpu.rs`), reducing the per-frame fragment count from ~1.07M to 57,600 at 1920x1080 (XNA/Celeste fixed 320x180 buffer, `references/Celeste.exe.cs.d/Celeste/Celeste.cs:68`). The full `BloomRenderer` pass chain is still absent. |
 | Level-wide tile grid | partial | The merged grid, autotile result, tile draws and light occluders are bounded to a camera-sized window (`crates/game/src/session.rs`, `crates/game/src/service.rs`), matching the vanilla camera clip (`references/Celeste.exe.cs.d/Monocle/TileGrid.cs:140-171`). Long levels such as Farewell no longer allocate the whole `18433x2440` grid or overflow the sprite batch. Variant hashes are pinned to world tile coordinates (`generate_with_behavior_at`), so a tile keeps its texture as the camera window slides. Room containment still uses wrapped `Fx` coordinates, so gameplay in rooms past x=32767px is a separate known gap. |
 | Lighting (holes + bloom) | partial | See `crates/render/src/lighting.rs` |
 | Bloom | **no** | Vanilla has a full bloom pipeline (`BloomRenderer.cs`); only the lighting glow exists here. |
@@ -97,6 +98,7 @@ once per kind.
 | System | Status | Notes |
 |---|---|---|
 | Death and respawn | partial | `Die`, the dead-body slide and the respawn ease to the respawn point are implemented (`Player::die`/`Player::respawn`, `crates/game/src/player.rs`), and the service counts deaths in the session. Death is triggered by the vanilla room-bounds fall-out branch (`Level.EnforceBounds`, `references/Celeste.exe.cs.d/Celeste/Level.cs:2808-2816`), the Invincible assist bounces at the room bottom, the respawn point is tracked on `changeRespawnTrigger` and on transition end, and `DeathsInCurrentLevel` resets on a room transition. Missing: the other `Die` callers, `PlayerDeadBody`'s screen wipe and `Level.Reload` (`references/Celeste.exe.cs.d/Celeste/Level.cs:1400-1434`), and the chapter/area lifecycle. |
+| Death fireworks | done | `DeathEffect.Draw` (`crates/game/src/death_effect.rs`) draws the eight rotating, expanding hair/white pieces with four-direction black outline and alternating flash, at vanilla duration 417/500 s and radius 24 px (`references/Celeste.exe.cs.d/Celeste/DeathEffect.cs:52-69`); hooked into the player death branch of `GameService::draw` (`crates/game/src/service.rs`). Screen wipe on death is still missing, as noted above. |
 | `Level.Wind` | **no** | Wind zones and their drift are inert. |
 | Flags / session flags | **no** | Nothing gates on flags yet. |
 | `objtiles` layer | **no** | Not in the map format, so not drawn. |
@@ -110,7 +112,9 @@ once per kind.
 | System | Status | Notes |
 |---|---|---|
 | Main menu | partial | Start / level select / options / save-and-quit / exit rows on the UI stack (`crates/game/src/ui/main_menu.rs`), in vanilla's button order (`references/Celeste.exe.cs.d/Celeste/OuiMainMenu.cs:40-70`). The title screen is not ported: the main menu opens over a freshly loaded session and owns the keyboard. |
+| Main menu HUD | partial | The mountain-mode main menu draws vanilla Gui icons, localised dialog labels, climber bounce/rotate wigglers and bottom-right confirm/cancel button UI (`crates/game/src/ui/main_menu.rs`, `crates/game/src/ui/dialog_font.rs`, `crates/game/src/ui/vanilla_font.rs`), following `OuiMainMenu.cs:53-105`, `MainMenuClimb.cs:51-71`, `MainMenuSmallButton.cs` and `Overworld.cs:60-85`. Mountain framing/brightness still differs from `references/1-MainMenu.png`, and the non-mountain menu background is not ported. |
 | Pause menu | partial | Resume, options (screen shake, invincibility) and save-and-quit are wired; retry, restart area and the chapter-specific rows are not (`crates/game/src/ui/pause.rs`). |
+| HD pause / console overlay | partial | The overlay draws the pause menu with vanilla `TextMenu` layout (960 HUD X anchor, `Position - Justify * (Width, Height)`, per-item heights and wiggle), a dimmed backdrop (`HudRenderer.cs:17`), the Chinese dialog catalog via the engine-native `*.font` + PNG pages, and the styled debug console (`crates/game/src/overlay.rs`). Missing: live assist/variant submenu values, the frozen-gameplay frames and controller button prompts. |
 | Save data | partial | Engine-native bincode file at `saves/releste.bin` (`crates/game/src/save.rs`), holding the name, the cumulative death counter, the last map loaded and the Invincible / InvisibleMotion flags. Missing: vanilla's save slots, the strawberry / heart-gem / cassette counters, unlocked areas and the area-stat shape (`references/Celeste.exe.cs.d/Celeste/SaveData.cs:7-30`, `references/Celeste.exe.cs.d/Celeste/UserIO.cs:15-60`). |
 | Level select | partial | Lists the `.map` files under the maps directory (`crates/game/src/ui/level_select.rs`); it is the engine's stand-in for vanilla's chapter select (`OuiChapterSelect` / `OuiChapterPanel`). Missing: the area / mode / checkpoint hierarchy. |
 
@@ -204,7 +208,7 @@ is rules-only and points here.
 | System | Status | Notes |
 |---|---|---|
 | Atlas conversion (`PackerNoAtlas`) | partial | Packed pages (`AtlasData.Packer`) are pixel-RLE decoded to PNG at build time (`tools/content-pipeline/src/data.rs`). Per-sprite pages are still copied as raw `.data`; needs a multi-page packer plus runtime per-sprite texture binding. |
-| Font conversion | **no** | `Fonts/*.fnt` is not converted to `resources/<ns>/fonts/*.font`; the editor loads system fonts (`crates/editor/src/fonts.rs`). |
+| Font conversion | done | `tools/content-pipeline/src/font.rs` converts `Dialog/Fonts/*.fnt` plus page PNGs into engine-native `resources/<ns>/fonts/*.font` (TOML with face, size, line height, glyph metrics and kerning) and page PNGs; the game loads these at runtime without `.fnt` parsing (`crates/game/src/ui/vanilla_font.rs`). The editor still loads system fonts (`crates/editor/src/fonts.rs`). |
 | FMOD bank conversion | **no** | `copy_banks` copies the seven `.bank` files verbatim into `resources/<ns>/audio/` (~650 MB). The target is FSB5 -> `samples/*.ogg` + `events.toml` (ROADMAP 7.2, `docs/audio-de-fmod.md`). |
 | Property tests (`kernel`, `reload`) | **no** | `proptest` is a workspace dependency, but no property test exists. AGENTS.md 8.2 still requires them. |
 | Benchmarks | **no** | No `cargo bench` target; the AGENTS.md 8.1 budgets are targets, not measurements. |

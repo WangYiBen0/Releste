@@ -33,7 +33,7 @@ struct Args {
     #[arg(short, long, default_value = "../assets")]
     output: PathBuf,
 
-    /// Convert only the given categories (repeatable): atlas / dialog / maps / audio.
+    /// Convert only the given categories (repeatable): atlas / dialog / fonts / maps / audio.
     #[arg(long = "only", value_name = "CATEGORY")]
     only: Vec<String>,
 
@@ -102,6 +102,7 @@ fn main() -> ExitCode {
             println!("  sprites           : {}", report.sprites);
             println!("  dialogs           : {}", report.dialogs);
             println!("  dialog entries    : {}", report.dialog_entries);
+            println!("  fonts             : {}", report.fonts);
             println!("  maps              : {}", report.maps);
             println!("  rooms             : {}", report.rooms);
             println!("  entities          : {}", report.entities);

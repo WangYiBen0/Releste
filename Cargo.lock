@@ -2718,6 +2718,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "web-time",
  "wgpu",
  "winit",
 ]

@@ -8,6 +8,7 @@ name = "releste"
 path = "src/main.rs"
 
 [dependencies]
+web-time.workspace = true
 # The FMOD backend needs `libloading` (dlopen), which does not exist on
 # wasm32; the audio crate is still there (silent `NullBackend`), only the real
 # backend is native-only.

@@ -147,6 +147,8 @@ const LAYER_INTRO_CRUSHER: i32 = Layer::IntroCrusher.value();
 /// Gameplay (`references/Celeste.exe.cs.d/Celeste/MapData.cs:345-362`): `GFX.Misc`. The content pipeline writes it as one
 /// `png` group per sprite.
 const MISC_ATLAS: &str = "Misc";
+/// Vanilla's GUI atlas (`GFX.Gui`), converted alongside the gameplay atlas.
+const GUI_ATLAS: &str = "Gui";
 
 /// Draw layer for `wire` (`above=false`): vanilla `Depth = 2000`
 /// (`references/Celeste.exe.cs.d/Celeste/Wire.cs:20`) -- behind the terrain, in front of the
@@ -1250,6 +1252,31 @@ impl Session {
             warn!(
                 path = %misc_path.display(),
                 "Misc atlas is missing; run the content pipeline to convert it"
+            );
+        }
+
+        // Vanilla's `GFX.Gui` holds the menu icons and chapter-select area icons
+        // (`references/Celeste.exe.cs.d/Celeste/OuiMainMenu.cs:57-101`,
+        // `references/Celeste.exe.cs.d/Celeste/OuiChapterSelect.cs:55-56`).
+        // Append it after Misc and before the skin so skin groups still win.
+        let gui_path = paths.atlas(GUI_ATLAS);
+        if gui_path.is_file() {
+            match SpriteAtlas::load(&gui_path, paths.atlas_dir()) {
+                Ok(gui) => {
+                    let groups = gui.descriptor().textures.len();
+                    atlas.append(gui.descriptor());
+                    debug!(groups, "appended the Gui atlas for the menu icons");
+                }
+                Err(e) => warn!(
+                    path = %gui_path.display(),
+                    error = %e,
+                    "Gui atlas failed to load; menu icons stay missing"
+                ),
+            }
+        } else {
+            warn!(
+                path = %gui_path.display(),
+                "Gui atlas is missing; run the content pipeline to convert it"
             );
         }
 

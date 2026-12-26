@@ -118,6 +118,25 @@ impl Paths {
             .unwrap_or_else(|| PathBuf::from("skins"))
     }
 
+    /// `fonts/` directory: engine-native `.font` files written by the content
+    /// pipeline next to `atlas/`. Missing is fine (text falls back to a box).
+    pub fn fonts_dir(&self) -> PathBuf {
+        self.atlas
+            .parent()
+            .map(|p| p.join("fonts"))
+            .unwrap_or_else(|| PathBuf::from("fonts"))
+    }
+
+    /// `dialog/` directory: localisation catalogs (`*.toml`) written by the
+    /// content pipeline next to `atlas/`.
+    #[allow(dead_code)]
+    pub fn dialog_dir(&self) -> PathBuf {
+        self.atlas
+            .parent()
+            .map(|p| p.join("dialog"))
+            .unwrap_or_else(|| PathBuf::from("dialog"))
+    }
+
     /// `plugins/` directory.
     pub fn plugins(&self) -> &Path {
         &self.plugins

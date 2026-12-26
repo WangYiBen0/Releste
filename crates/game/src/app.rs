@@ -5,7 +5,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use anyhow::Context as _;
 use releste_kernel::Kernel;
@@ -35,6 +39,9 @@ const MAX_WALL_GAP: Duration = Duration::from_millis(250);
 const TITLE_INTERVAL: Duration = Duration::from_secs(1);
 /// Debounce for the settings layers; kept in step with the map watcher (100ms).
 const SETTINGS_DEBOUNCE_MS: u64 = 100;
+/// Frame period of vanilla's fixed 60 Hz loop (`references/Celeste.exe.cs.d/Celeste/Celeste.cs:68`
+/// `IsFixedTimeStep = true;`): XNA's default 1/60s target, 166667 ticks = 16.6667 ms.
+const FRAME_PERIOD: Duration = Duration::from_nanos(16_666_667);
 
 /// The windowed application.
 pub struct GameApp {
@@ -75,6 +82,8 @@ pub struct GameApp {
     debug_overlay_at_boot: bool,
     /// Open the 3D mountain view as soon as the service exists (`--mountain`).
     mountain_at_boot: bool,
+    /// Open the pause menu as soon as the service exists (`--pause-menu`).
+    pause_menu_at_boot: bool,
     /// Interactive debug console; it owns its input and output history.
     console: crate::console::Console,
     /// A fatal error accumulated during asynchronous phases such as screenshots; propagated by `run` after the event loop ends.
@@ -98,10 +107,17 @@ pub struct GameApp {
     pico8: Option<crate::pico8::Pico8Session>,
     /// The 3D mountain view, launched by the `mountain` command or the main menu.
     mountain: Option<crate::mountain::MountainSession>,
+    /// Dialog catalogs loaded from `resources/<namespace>/dialog/*.toml`.
+    dialog: crate::dialog::Dialog,
+    /// Active-language pixel font loaded from `resources/<namespace>/fonts/*.font`.
+    font: Option<crate::ui::vanilla_font::VanillaFont>,
     /// Physical keys currently held, used by the PICO-8 console for edge detection.
     down_keys: std::collections::HashSet<KeyCode>,
     /// Grab key held on the previous tick, for in-world PICO-8 console edge detection.
     prev_grab: bool,
+    /// Next frame deadline used to pace `ControlFlow::WaitUntil` at 60 Hz.
+    /// winit uses `web_time::Instant` on wasm and `std::time::Instant` elsewhere.
+    next_frame: Instant,
 }
 
 impl GameApp {
@@ -154,6 +170,7 @@ impl GameApp {
             rendered: 0,
             debug_overlay_at_boot: false,
             mountain_at_boot: false,
+            pause_menu_at_boot: false,
             console: crate::console::Console::new(),
             fatal: None,
             modifiers: ModifiersState::default(),
@@ -164,8 +181,11 @@ impl GameApp {
             save,
             pico8: None,
             mountain: None,
+            dialog: crate::dialog::Dialog::default(),
+            font: None,
             down_keys: std::collections::HashSet::new(),
             prev_grab: false,
+            next_frame: now,
         }
     }
 
@@ -189,10 +209,16 @@ impl GameApp {
         self
     }
 
+    /// Open the pause menu immediately (for visual verification / screenshots).
+    pub fn with_pause_menu(mut self, open: bool) -> Self {
+        self.pause_menu_at_boot = open;
+        self
+    }
+
     /// Enter the event loop; on return the service has already been shut down.
     pub fn run(mut self) -> anyhow::Result<()> {
         let event_loop = new_event_loop()?;
-        event_loop.set_control_flow(ControlFlow::Poll);
+        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + FRAME_PERIOD));
         event_loop
             .run_app(&mut self)
             .map_err(|e| anyhow::anyhow!("event loop: {e}"))?;
@@ -238,6 +264,22 @@ impl GameApp {
                 return;
             }
         };
+
+        // Vanilla loads its language's dialog catalog and active `PixelFont` at boot
+        // (`references/Celeste.exe.cs.d/Celeste/Dialog.cs:103-115`,
+        // `references/Celeste.exe.cs.d/Celeste/ActiveFont.cs:8-14`).
+        let dialog = crate::dialog::Dialog::load(&self.dialog_dir(), &self.settings.language);
+        let mut font = crate::ui::vanilla_font::VanillaFont::load(&self.paths.fonts_dir());
+        if let Some(font) = font.as_mut()
+            && let Some(face) = dialog.font_face()
+        {
+            font.select_face(face);
+        }
+        if let Some(font) = font.as_ref() {
+            font.upload(&mut gpu);
+        }
+        self.dialog = dialog;
+        self.font = font;
 
         let Some(session) = self.session.take() else {
             error!("map was never loaded");
@@ -294,6 +336,7 @@ impl GameApp {
         // has no title screen, so the main menu is the first screen; it owns the keyboard,
         // which also pauses the freshly loaded session behind it.
         self.ui.push(Box::new(crate::ui::main_menu::MainMenu::new(
+            self.dialog.clone(),
             self.settings.invincible,
         )));
         self.set_paused(true);
@@ -301,6 +344,13 @@ impl GameApp {
             && let Err(e) = self.launch_mountain()
         {
             warn!(error = %format!("{e:#}"), "failed to launch the mountain view");
+        }
+        if self.pause_menu_at_boot {
+            self.ui
+                .push(Box::new(crate::ui::pause::PauseMenu::with_invincible(
+                    self.settings.invincible,
+                    &self.dialog,
+                )));
         }
     }
 
@@ -521,6 +571,7 @@ impl GameApp {
         self.ui
             .push(Box::new(crate::ui::pause::PauseMenu::with_invincible(
                 invincible,
+                &self.dialog,
             )));
         self.keys = Input::default();
         self.set_paused(true);
@@ -606,6 +657,7 @@ impl GameApp {
                 self.ui
                     .push(Box::new(crate::ui::level_select::LevelSelect::new(
                         self.paths.map_names(),
+                        self.dialog.clone(),
                     )));
             }
             Some(crate::ui::textmenu::Action::LoadMap(map)) => self.load_map(&map),
@@ -1048,17 +1100,15 @@ impl GameApp {
     }
 
     /// The loaded fonts (`CmdFonts`, `references/Celeste.exe.cs.d/Celeste/Commands.cs:861-865`).
-    ///
-    /// The engine draws text with the pico-8 bitmap font from the atlas, so the list is
-    /// the fonts the converter found.
     fn font_report(&self) -> Vec<String> {
-        let dir = self.dialog_dir();
+        let dir = self.paths.fonts_dir();
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            return vec![format!("dialog directory not readable: {}", dir.display())];
+            return vec![format!("font directory not readable: {}", dir.display())];
         };
         let mut files: Vec<String> = entries
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|f| f.ends_with(".font"))
             .collect();
         files.sort();
         vec![format!("fonts: {}", files.len())]
@@ -1197,14 +1247,29 @@ impl GameApp {
 
     /// Fixed-step advance.
     fn tick(&mut self) {
+        self.tick_ui();
         self.poll_settings();
-        // The 3D mountain view owns its own loop while active.
+        // The mountain panorama is the background of the main menu, not a modal:
+        // drive the open UI first so menu keys never leak into the mountain's own
+        // state (ESC/C/arrow aiming), then tick the mountain with any idle input.
+        // Only when no UI is open does the mountain own ESC for exiting the view.
         if let Some(mountain) = self.mountain.as_mut() {
-            let down: Vec<KeyCode> = self.down_keys.iter().copied().collect();
-            mountain.tick(&self.keys, &down);
-            if mountain.leaving {
+            let down: Vec<KeyCode> = if self.ui.is_empty() {
+                self.down_keys.iter().copied().collect()
+            } else {
+                Vec::new()
+            };
+            let keys = if self.ui.is_empty() {
+                self.keys
+            } else {
+                Input::default()
+            };
+            mountain.tick(&keys, &down);
+            if mountain.leaving && self.ui.is_empty() {
                 self.mountain = None;
                 self.keys = Input::default();
+            } else {
+                mountain.leaving = false;
             }
             return;
         }
@@ -1340,25 +1405,44 @@ impl GameApp {
     }
 
     fn update_title(&self) {
+        let ui = if self.ui.is_empty() {
+            String::new()
+        } else {
+            format!(" | {} ui", self.ui.len())
+        };
+        let mountain = if self.mountain.is_some() {
+            " | mountain"
+        } else {
+            ""
+        };
         let (Some(window), Some(kernel)) = (self.window.as_ref(), self.kernel.as_ref()) else {
             return;
         };
         let Some(service) = kernel.resolve::<GameService>() else {
             return;
         };
-        let title = format!(
-            "releste | {} | {} FPS | {} sprites | {} plugins{}",
+        let title = format_args!(
+            "releste | {} | {} FPS | {} sprites | {} plugins{ui}{mountain}",
             service.room_name(),
             self.fps,
             service.static_draw_count(),
             service.plugin_count(),
-            if self.ui.is_empty() {
-                String::new()
-            } else {
-                format!(" | {} ui", self.ui.len())
-            },
-        );
+        )
+        .to_string();
         window.set_title(&title);
+    }
+
+    /// Advance time-based UI animation (tweens, wigglers, input delays).
+    fn tick_ui(&mut self) {
+        if self.ui.is_empty() {
+            return;
+        }
+        let dt = FIXED_DT.to_f32();
+        // The top surface drives the animation; underlying menu screens stay frozen
+        // until they regain focus, matching vanilla's `Oui` update rules.
+        if let Some(top) = self.ui.top_mut() {
+            top.tick(dt);
+        }
     }
 
     /// Draw one frame; with `--screenshot`, capture the frame to disk and exit when it is due.
@@ -1375,6 +1459,27 @@ impl GameApp {
             let camera = releste_render::Camera::default();
             self.batch.begin();
             mountain.render(gpu, &mut self.batch, &camera);
+            // Vanilla's main menu and its 3D mountain panorama live in the same scene:
+            // `OuiMainMenu` draws its HUD buttons over the mountain view. The mountain
+            // fills `batch` with the scene, snow and vignette at `Layer::Ui` (and above),
+            // so place the menu draws above those layers and keep the HUD pass coherent.
+            if let Some(menu) = self.ui.top().and_then(|surface| surface.as_menu())
+                && let Some(font) = self.font.as_ref()
+            {
+                let mut overlay = Vec::new();
+                menu.render(&mut overlay, &service.session.atlas, gpu, font);
+                let base = releste_render::Layer::Ui.value();
+                let max = overlay.iter().map(|draw| draw.layer).max().unwrap_or(base);
+                let lift = (max - base + 10).max(10);
+                for mut draw in overlay {
+                    draw.layer += lift;
+                    if self.batch.push(draw).is_err() {
+                        warn!("sprite batch full; main menu draw dropped");
+                        break;
+                    }
+                }
+                self.batch.sort();
+            }
             if let Err(e) = gpu.render(
                 &self.batch,
                 &camera,
@@ -1382,7 +1487,6 @@ impl GameApp {
             ) {
                 error!(error = %e, "mountain render failed");
             }
-            let _ = service;
             self.rendered += 1;
             if self.screenshot.is_some()
                 && !self.screenshot_saved
@@ -1426,7 +1530,14 @@ impl GameApp {
         let Some(service) = kernel.resolve_mut::<GameService>() else {
             return;
         };
-        service.render(gpu, self.alpha, &mut self.batch, &self.console, menu);
+        service.render(
+            gpu,
+            self.alpha,
+            &mut self.batch,
+            &self.console,
+            menu,
+            self.font.as_ref(),
+        );
         let camera = service.render_camera(self.alpha);
         let lighting = service.render_lighting();
         if let Err(e) = gpu.render(&self.batch, &camera, &lighting) {
@@ -1472,7 +1583,14 @@ impl GameApp {
         let Some(service) = kernel.resolve_mut::<GameService>() else {
             anyhow::bail!("game service is gone");
         };
-        service.render(gpu, self.alpha, &mut self.batch, &self.console, menu);
+        service.render(
+            gpu,
+            self.alpha,
+            &mut self.batch,
+            &self.console,
+            menu,
+            self.font.as_ref(),
+        );
         let camera = service.render_camera(self.alpha);
         let lighting = service.render_lighting();
         let (width, height, pixels) = gpu
@@ -1602,6 +1720,15 @@ impl ApplicationHandler for GameApp {
         if let Some(window) = self.window.as_ref() {
             window.request_redraw();
         }
+        // Vanilla's fixed 60 Hz loop (`references/Celeste.exe.cs.d/Celeste/Celeste.cs:68`
+        // `IsFixedTimeStep = true;`): sleep until the next frame instead of spinning
+        // Poll with an unconditional redraw.
+        let now = Instant::now();
+        if self.next_frame <= now {
+            self.next_frame = now + FRAME_PERIOD;
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+        self.next_frame += FRAME_PERIOD;
     }
 }
 

@@ -16,6 +16,7 @@
 use super::MenuSurface;
 use super::stack::Surface;
 use super::textmenu::{Action, Item, Menu, MenuStack, Outcome, Shake};
+use crate::dialog::Dialog;
 
 /// The pause menu and the stack of menus opened from it.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,24 +40,35 @@ impl PauseMenu {
     /// a chapter loader; this engine has none of those, so they are present but disabled
     /// rather than silently missing.
     pub fn new() -> Self {
-        Self::with_invincible(false)
+        Self::with_invincible(false, &Dialog::default())
     }
 
-    /// The pause menu, with the current state of the Invincible assist.
+    /// The pause menu, with the current state of the Invincible assist and the active
+    /// localisation catalog.
     ///
     /// The assist is an on/off row whose value has to be shown, so the menu needs to know
     /// whether it is on. Vanilla keeps it in the save data
     /// (`references/Celeste.exe.cs.d/Celeste/Assists.cs:18`) and shows it in the assist
     /// menu (`references/Celeste.exe.cs.d/Celeste/Level.cs:2463-2466`).
-    pub fn with_invincible(invincible: bool) -> Self {
+    ///
+    /// Every label comes from `Dialog.Clean` (`references/Celeste.exe.cs.d/Celeste/Dialog.cs:103-115`),
+    /// using the same keys as `Level.Pause()`
+    /// (`references/Celeste.exe.cs.d/Celeste/Level.cs:2160-2284`).
+    pub fn with_invincible(invincible: bool, dialog: &Dialog) -> Self {
         let mut menu = Menu::new();
-        menu.add(Item::header("pause"));
-        menu.add(Item::button("resume", Some(Action::Resume)));
-        menu.add(Item::button("retry", None).disabled());
-        menu.add(Item::sub_menu("options", options_menu(invincible)));
-        menu.add(Item::button("save and quit", None).disabled());
-        menu.add(Item::sub_header("", true));
-        menu.add(Item::button("restart area", None).disabled());
+        menu.add(Item::header(dialog.clean("MENU_PAUSE_TITLE")));
+        menu.add(Item::button(
+            dialog.clean("MENU_PAUSE_RESUME"),
+            Some(Action::Resume),
+        ));
+        menu.add(Item::button(dialog.clean("MENU_PAUSE_RETRY"), None).disabled());
+        menu.add(Item::sub_menu(
+            dialog.clean("MENU_PAUSE_OPTIONS"),
+            options_menu(invincible, dialog),
+        ));
+        menu.add(Item::button(dialog.clean("MENU_PAUSE_SAVEQUIT"), None).disabled());
+        menu.add(Item::sub_header(String::new(), true));
+        menu.add(Item::button(dialog.clean("MENU_PAUSE_RESTARTAREA"), None).disabled());
         PauseMenu {
             stack: MenuStack { stack: vec![menu] },
         }
@@ -129,58 +141,96 @@ impl PauseMenu {
 /// smooth-motion switch. The rest (rumble, grab mode, crouch-dash mode, key config,
 /// fullscreen, window scale, vsync, disable flashes, viewport, music/sfx volume, speedrun
 /// clock) are kept in vanilla's order but disabled.
-pub(crate) fn options_menu(invincible: bool) -> Menu {
+pub(crate) fn options_menu(invincible: bool, dialog: &Dialog) -> Menu {
+    let off = dialog.clean("OPTIONS_OFF");
+    let on = dialog.clean("OPTIONS_ON");
+    let half = dialog.clean("OPTIONS_RUMBLE_HALF");
     let mut menu = Menu::new();
-    menu.add(Item::header("options"));
-    menu.add(Item::sub_header("controls", false));
+    menu.add(Item::header(dialog.clean("OPTIONS_TITLE")));
+    menu.add(Item::sub_header(dialog.clean("OPTIONS_CONTROLS"), false));
     menu.add(
         Item::option(
-            "rumble",
-            vec!["off".into(), "half".into(), "full".into()],
+            dialog.clean("OPTIONS_RUMBLE_PC"),
+            vec![off.clone(), half.clone(), dialog.clean("OPTIONS_RUMBLE_ON")],
             2,
         )
         .disabled(),
     );
     menu.add(
         Item::option(
-            "grab mode",
-            vec!["hold".into(), "invert".into(), "toggle".into()],
+            dialog.clean("OPTIONS_GRAB_MODE"),
+            vec![
+                dialog.clean("OPTIONS_BUTTON_HOLD"),
+                dialog.clean("OPTIONS_BUTTON_INVERT"),
+                dialog.clean("OPTIONS_BUTTON_TOGGLE"),
+            ],
             0,
         )
         .disabled(),
     );
-    menu.add(Item::option("crouch dash mode", vec!["press".into(), "hold".into()], 0).disabled());
-    menu.add(Item::button("keyboard config", None).disabled());
-    menu.add(Item::button("gamepad config", None).disabled());
-    menu.add(Item::sub_header("video", false));
-    menu.add(Item::option("fullscreen", vec!["off".into(), "on".into()], 0).disabled());
     menu.add(
         Item::option(
-            "window scale",
+            dialog.clean("OPTIONS_CROUCH_DASH_MODE"),
+            vec![
+                dialog.clean("OPTIONS_BUTTON_PRESS"),
+                dialog.clean("OPTIONS_BUTTON_HOLD"),
+            ],
+            0,
+        )
+        .disabled(),
+    );
+    menu.add(Item::button(dialog.clean("OPTIONS_KEYCONFIG"), None).disabled());
+    menu.add(Item::button(dialog.clean("OPTIONS_BTNCONFIG"), None).disabled());
+    menu.add(Item::sub_header(dialog.clean("OPTIONS_VIDEO"), false));
+    menu.add(
+        Item::option(
+            dialog.clean("OPTIONS_FULLSCREEN"),
+            vec![off.clone(), on.clone()],
+            0,
+        )
+        .disabled(),
+    );
+    menu.add(
+        Item::option(
+            dialog.clean("OPTIONS_WINDOW"),
             (3..=10).map(|i| format!("{i}x")).collect(),
             3,
         )
         .disabled(),
     );
-    menu.add(Item::option("vsync", vec!["off".into(), "on".into()], 1).disabled());
-    menu.add(Item::option("disable flashes", vec!["off".into(), "on".into()], 0).disabled());
     menu.add(
         Item::option(
-            "screen shake",
+            dialog.clean("OPTIONS_VSYNC"),
+            vec![off.clone(), on.clone()],
+            1,
+        )
+        .disabled(),
+    );
+    menu.add(
+        Item::option(
+            dialog.clean("OPTIONS_DISABLE_FLASH"),
+            vec![off.clone(), on.clone()],
+            0,
+        )
+        .disabled(),
+    );
+    menu.add(
+        Item::option(
+            dialog.clean("OPTIONS_DISABLE_SHAKE"),
             vec![
-                Shake::Off.label().into(),
-                Shake::Half.label().into(),
-                Shake::Full.label().into(),
+                dialog.clean("OPTIONS_RUMBLE_OFF"),
+                half,
+                dialog.clean("OPTIONS_RUMBLE_ON"),
             ],
             2,
         )
         .with_action(Action::SetScreenShake(Shake::Full)),
     );
-    menu.add(Item::button("viewport", None).disabled());
-    menu.add(Item::sub_header("audio", false));
+    menu.add(Item::button(dialog.clean("OPTIONS_VIEWPORT_PC"), None).disabled());
+    menu.add(Item::sub_header(dialog.clean("OPTIONS_AUDIO"), false));
     menu.add(
         Item::option(
-            "music volume",
+            dialog.clean("OPTIONS_MUSIC"),
             (0..=10).map(|i| i.to_string()).collect(),
             10,
         )
@@ -188,29 +238,32 @@ pub(crate) fn options_menu(invincible: bool) -> Menu {
     );
     menu.add(
         Item::option(
-            "sound volume",
+            dialog.clean("OPTIONS_SOUNDS"),
             (0..=10).map(|i| i.to_string()).collect(),
             10,
         )
         .disabled(),
     );
-    menu.add(Item::sub_header("gameplay", false));
+    menu.add(Item::sub_header(dialog.clean("OPTIONS_GAMEPLAY"), false));
     // The Invincible assist. Vanilla puts this row in the assist menu
-    // (`references/Celeste.exe.cs.d/Celeste/Level.cs:2463-2466`) and labels it
-    // "invincibility" (`references/Celeste/Content/Dialog/english.txt:407`); this engine has
+    // (`references/Celeste.exe.cs.d/Celeste/Level.cs:2463-2466`); this engine has
     // no separate assist menu, so the row sits in the gameplay section instead.
     menu.add(
         Item::option(
-            "invincibility",
-            vec!["off".into(), "on".into()],
+            dialog.clean("MENU_ASSIST_INVINCIBLE"),
+            vec![off.clone(), on],
             usize::from(invincible),
         )
         .with_action(Action::SetInvincible(invincible)),
     );
     menu.add(
         Item::option(
-            "speedrun clock",
-            vec!["off".into(), "chapter".into(), "file".into()],
+            dialog.clean("OPTIONS_SPEEDRUN"),
+            vec![
+                off,
+                dialog.clean("OPTIONS_SPEEDRUN_CHAPTER"),
+                dialog.clean("OPTIONS_SPEEDRUN_FILE"),
+            ],
             0,
         )
         .disabled(),

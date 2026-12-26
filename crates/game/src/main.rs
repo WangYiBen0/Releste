@@ -11,7 +11,9 @@ mod app;
 mod backdrop;
 mod commands;
 mod console;
+mod death_effect;
 mod devtools;
+mod dialog;
 mod filmstrip;
 use releste_kernel::log as logging;
 mod mountain;
@@ -101,6 +103,10 @@ struct Args {
     /// Open the 3D mountain view immediately (for visual verification / screenshots).
     #[arg(long)]
     mountain: bool,
+
+    /// Open the pause menu immediately (for visual verification / screenshots).
+    #[arg(long)]
+    pause_menu: bool,
 
     /// Serve a remote command channel while headless: `unix:<path>` or `tcp:<port>`.
     ///
@@ -433,6 +439,7 @@ fn run(args: &Args) -> anyhow::Result<()> {
     )
     .with_debug_overlay(args.debug_overlay)
     .with_mountain(args.mountain)
+    .with_pause_menu(args.pause_menu)
     .with_console(args.console);
     app.run()
 }

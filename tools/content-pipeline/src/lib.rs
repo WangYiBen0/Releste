@@ -23,6 +23,7 @@ mod atlas;
 mod data;
 mod dialog;
 mod error;
+pub mod font;
 mod mapbin;
 mod mesh;
 mod pipeline;

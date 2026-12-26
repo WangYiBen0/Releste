@@ -35,6 +35,8 @@ pub trait Surface {
     fn as_menu_mut(&mut self) -> Option<&mut dyn crate::ui::MenuSurface> {
         None
     }
+    /// Advance time-based animation (tweens, wigglers, input delays) by `dt` seconds.
+    fn tick(&mut self, _dt: f32) {}
 }
 
 /// The stack of open surfaces. Empty means "game as usual".

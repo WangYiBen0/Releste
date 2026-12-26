@@ -56,6 +56,8 @@ impl MountainSession {
             math3d::Vec3::new(0.0, 6.0, 12.0),
             math3d::Vec3::new(0.0, 7.0, 0.0),
         );
+        // MountainRenderer.cs:340: GotoRotationMode derives rotateTimer from the
+        // camera's (X, Z) vector, i.e. atan2(12, 0) for (0, 6, 12).
         model.rotation_angle = (12.0f32).atan2(0.0);
         let vignette_path = resource_root.join("atlas/Overworld/Overworld/vignette.data");
         let vignette = match std::fs::read(&vignette_path) {

@@ -2949,6 +2949,16 @@ impl Player {
         self.phase != PlayerPhase::Alive
     }
 
+    /// Whether the dead-body phase (before respawn) is active.
+    pub fn is_dying(&self) -> bool {
+        self.phase == PlayerPhase::Dying
+    }
+
+    /// Elapsed time in the current death or respawn phase, in seconds.
+    pub fn death_timer(&self) -> f32 {
+        self.death_timer
+    }
+
     /// Visual offset applied while dying or respawning (world pixels).
     pub fn render_offset(&self) -> Vec2 {
         self.dead_offset
