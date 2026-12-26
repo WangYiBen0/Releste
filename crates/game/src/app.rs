@@ -1033,7 +1033,7 @@ impl GameApp {
         else {
             return vec!["no session".into()];
         };
-        let lighting = service.render_lighting();
+        let lighting = service.render_lighting(self.alpha);
         vec![
             format!("darkness alpha: {}", lighting.alpha),
             format!("lights: {}", lighting.lights.len()),
@@ -1539,7 +1539,7 @@ impl GameApp {
             self.font.as_ref(),
         );
         let camera = service.render_camera(self.alpha);
-        let lighting = service.render_lighting();
+        let lighting = service.render_lighting(self.alpha);
         if let Err(e) = gpu.render(&self.batch, &camera, &lighting) {
             error!(error = %e, "render failed");
         }
@@ -1592,7 +1592,7 @@ impl GameApp {
             self.font.as_ref(),
         );
         let camera = service.render_camera(self.alpha);
-        let lighting = service.render_lighting();
+        let lighting = service.render_lighting(self.alpha);
         let (width, height, pixels) = gpu
             .capture_pixels(&self.batch, &camera, &lighting)
             .map_err(|e| anyhow::anyhow!("frame capture: {e}"))?;

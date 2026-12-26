@@ -1321,8 +1321,8 @@ impl GameService {
     /// Rebuilt every frame like the backdrop and grass draws, because hot reload can change
     /// both the room and the entities in it. Vanilla collects lights per frame in
     /// `LightingRenderer.BeforeRender` (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:115-178`).
-    pub fn render_lighting(&self) -> releste_render::lighting::Lighting {
-        let alpha = self.session.darkness_alpha();
+    pub fn render_lighting(&self, alpha: f32) -> releste_render::lighting::Lighting {
+        let darkness = self.session.darkness_alpha();
         let room_index = self
             .session
             .doc
@@ -1350,14 +1350,39 @@ impl GameService {
                 view = view.union(room_win);
             }
         }
+        let mut lights = self.session.lights_in_room(room_index);
+        lights.push(self.player_light(alpha));
         releste_render::lighting::Lighting {
-            alpha,
-            lights: self.session.lights_in_room(room_index),
+            alpha: darkness,
+            lights,
             blooms: self.session.blooms_in_room(room_index),
             // The tile grid stands in for vanilla's `LightOcclude` pass; see
             // `Session::occluders`.
             occluders: self.session.occluders(view),
         }
+    }
+
+    /// The player's `VertexLight`, which follows the interpolated player and its ducking
+    /// state: `new VertexLight(normalLightOffset, Color.White, 1f, 32, 64)` with
+    /// `normalLightOffset = (0, -8)` and `duckingLightOffset = (0, -3)`
+    /// (`references/Celeste.exe.cs.d/Celeste/Player.cs:617-619,1178,1780-1786`).
+    fn player_light(&self, alpha: f32) -> releste_render::LightSource {
+        let a = Fx::from_f32(alpha.clamp(0.0, 1.0));
+        let mut pos = self.player.prev_pos + (self.player.pos - self.player.prev_pos) * a;
+        if !self.smooth_motion {
+            pos = pos.floor();
+        }
+        if self.player.is_dead() {
+            pos += self.player.render_offset();
+        }
+        let dy = if self.player.ducking { -3.0 } else { -8.0 };
+        releste_render::LightSource {
+            center: pos + Vec2::from_f32s(0.0, dy),
+            start_radius: 32.0,
+            end_radius: 64.0,
+            color: [1.0, 1.0, 1.0],
+        }
+        .clamped()
     }
 
     /// Poll for `.map` changes; on success swap the document and rebuild the static batch.

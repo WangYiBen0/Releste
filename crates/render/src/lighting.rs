@@ -32,15 +32,34 @@
 //!   ring and transparent on the `endRadius` ring
 //!   (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:475-494`), so the ramp between them
 //!   interpolates linearly. The shader reproduces exactly that, not a smoothstep.
-//! - **Deviation: no gaussian blur.** Vanilla blurs the light buffer before subtracting
-//!   (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:216`). The linear ramp is already
-//!   smooth, so this only softens the outer edge a little. Declared, not claimed equivalent.
+//! - **Gaussian blur.** Vanilla blurs the light buffer before subtracting
+//!   (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:216`) using
+//!   `GaussianBlur.Blur`'s default `Samples.Nine` two-pass kernel
+//!   (`references/Celeste.exe.cs.d/Celeste/GaussianBlur.cs:25-52`). The composite shader
+//!   evaluates the equivalent separable 9x9 kernel directly at 320x180.
 //! - **Deviation: no occluders.** `LightOcclude`, `EffectCutout` and `FgTilesLightMask`
 //!   (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:269-427`) are not modelled: this
 //!   engine has neither component nor a foreground light mask, so light passes through
 //!   walls.
 
 use releste_math::Vec2;
+
+/// Channel mask for a light slot, from vanilla `LightingRenderer.GetMask`
+/// (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:429-434`).
+///
+/// Vanilla packs up to 4 lights into each of the 16 cells of a 1024x1024 texture,
+/// routing each 16-light group into one RGBA channel: group `slot / 16` writes only
+/// channel `slot % 4`. A white light in slot 0 therefore lights only red, and the
+/// summed channels reconstruct the light map when `FxLighting` multiplies the
+/// light's colour by that mask.
+pub fn light_mask(slot: usize) -> [f32; 3] {
+    let group = slot / 16;
+    [
+        if group == 0 { 1.0 } else { 0.0 },
+        if group == 1 { 1.0 } else { 0.0 },
+        if group == 2 { 1.0 } else { 0.0 },
+    ]
+}
 
 /// Maximum simultaneous lights.
 ///
@@ -307,13 +326,13 @@ impl Lighting {
                 glow.alpha,
             ];
         }
-        for (slot, light) in self
-            .lights
-            .iter()
-            .filter(|l| l.is_visible())
-            .take(MAX_LIGHTS)
-            .enumerate()
-        {
+        // Slot indices must stay tied to vanilla's light array indices, not be
+        // compacted after filtering: GetMask routes by `index / 16`
+        // (references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:429-434).
+        for (slot, light) in self.lights.iter().take(MAX_LIGHTS).enumerate() {
+            if !light.is_visible() {
+                continue;
+            }
             let clamped = light.clamped();
             uniform.geometry[slot] = [
                 clamped.center.x.to_f32(),
@@ -321,7 +340,13 @@ impl Lighting {
                 clamped.start_radius,
                 clamped.end_radius,
             ];
-            uniform.colour[slot] = [clamped.color[0], clamped.color[1], clamped.color[2], 1.0];
+            let mask = light_mask(slot);
+            uniform.colour[slot] = [
+                clamped.color[0] * mask[0],
+                clamped.color[1] * mask[1],
+                clamped.color[2] * mask[2],
+                1.0,
+            ];
         }
         uniform
     }
@@ -486,5 +511,28 @@ mod tests {
         };
         assert!(!tiny.is_visible());
         assert_eq!(light_map_at(&[tiny], tiny.center), [0.0; 3]);
+    }
+
+    /// The first 16 light slots write the red channel, the next 16 green, the next
+    /// 16 blue, matching `LightingRenderer.GetMask`
+    /// (`references/Celeste.exe.cs.d/Celeste/LightingRenderer.cs:429-434`).
+    #[test]
+    fn uniform_routes_light_slots_through_vanilla_channel_mask() {
+        let lighting = Lighting {
+            alpha: 0.05,
+            lights: (0..48).map(|_| lamp()).collect(),
+            blooms: Vec::new(),
+            occluders: Occluders::default(),
+        };
+        let u = lighting.uniform(Vec2::ZERO);
+        assert_eq!(u.colour[0], [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(u.colour[15], [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(u.colour[16], [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(u.colour[31], [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(u.colour[32], [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(u.colour[47], [0.0, 0.0, 1.0, 1.0]);
+        // Slots 48..64 are the fourth (alpha) channel group, which is not part
+        // of the RGB light map; they stay zeroed.
+        assert_eq!(u.colour[48], [0.0; 4]);
     }
 }

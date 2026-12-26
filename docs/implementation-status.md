@@ -73,7 +73,7 @@ once per kind.
 | Offscreen 320x180 + blit | done | World pixel grid survives any window size |
 | Lighting + bloom blit pass | partial | Lighting and bloom are evaluated in a 320x180 pass before the display-resolution blit (`crates/render/src/gpu.rs`), reducing the per-frame fragment count from ~1.07M to 57,600 at 1920x1080 (XNA/Celeste fixed 320x180 buffer, `references/Celeste.exe.cs.d/Celeste/Celeste.cs:68`). The full `BloomRenderer` pass chain is still absent. |
 | Level-wide tile grid | partial | The merged grid, autotile result, tile draws and light occluders are bounded to a camera-sized window (`crates/game/src/session.rs`, `crates/game/src/service.rs`), matching the vanilla camera clip (`references/Celeste.exe.cs.d/Monocle/TileGrid.cs:140-171`). Long levels such as Farewell no longer allocate the whole `18433x2440` grid or overflow the sprite batch. Variant hashes are pinned to world tile coordinates (`generate_with_behavior_at`), so a tile keeps its texture as the camera window slides. Room containment still uses wrapped `Fx` coordinates, so gameplay in rooms past x=32767px is a separate known gap. |
-| Lighting (holes + bloom) | partial | See `crates/render/src/lighting.rs` |
+| Lighting (holes + bloom) | partial | `crates/render/src/lighting.rs` and `crates/render/src/gpu.rs` reproduce vanilla's per-slot channel mask (`LightingRenderer.GetMask`), the player's `VertexLight`, the `GaussianBlur` 9-tap kernel for both the light map and the bloom mask, and the `DarknessAlpha` reverse-subtract. Still missing: the full `BloomRenderer` screen-brightness pass chain, custom bloom / `EffectCutout` masks, and `LightOcclude` geometry (solid tiles are used as an approximation). |
 | Bloom | **no** | Vanilla has a full bloom pipeline (`BloomRenderer.cs`); only the lighting glow exists here. |
 | Displacement | **no** | `DisplacementRenderer` (water wobble, `SlashFx`) is absent. |
 | Glitch | **no** | `Glitch.Apply` absent. |
@@ -219,6 +219,7 @@ is rules-only and points here.
 | Editor schema panel at scale | unknown | Form descriptions are cacheable; not measured with hundreds of entities (`crates/editor/src/schema_panel.rs`). |
 | MSAA / visual parity | **no** | No MSAA; the missing render passes are listed under Rendering above. |
 | Tooling parity | **no** | CelesteTAS (TAS replay, savestates, overlays), ExtendedVariantMode and desk-madeline are deferred. Prerequisites: a data-driven player and the rebinding UI (ROADMAP 13.7). The checkouts live only in `references/`. |
+| Celeste Next Gym tooling | partial | Four standalone workspace tools in `tools/` (`releste-trace-compare`, `releste-map-compare`, `releste-entity-audit`, `releste-scenario-from-trace`) consume saved traces and map dumps without linking the game crate (`docs/celeste-next-gym.md`). The external collector service and Everest mod were built and smoke-tested on Linux in a disposable copy of `references/Celeste-with-Everest` using Nix-provided Node 24 and .NET SDK 8; `/health`, `/api/simulate` and gym reset/step/observe/close returned real observations. Not wired into CI; the upstream E2E runner remains Windows-only. |
 
 ### Last full pipeline run
 

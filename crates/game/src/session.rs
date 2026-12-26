@@ -1735,6 +1735,11 @@ impl Session {
     /// - `bird` -> `BirdNPC`, which adds `new VertexLight(new Vector2(0f, -8f), Color.White, 1f, 8, 32)`
     ///   (`references/Celeste.exe.cs.d/Celeste/BirdNPC.cs:79`); the entity is created for the
     ///   map kind `bird` (`references/Celeste.exe.cs.d/Celeste/Level.cs:905-906`).
+    /// - `player` -> `Player`, which adds `new VertexLight(normalLightOffset, Color.White, 1f, 32, 64)`
+    ///   with `normalLightOffset = (0, -8)` and `duckingLightOffset = (0, -3)`
+    ///   (`references/Celeste.exe.cs.d/Celeste/Player.cs:617-619,1178,1780-1786`). Unlike
+    ///   room entities, the player's light follows its live position (and ducking state), so
+    ///   it is supplied by `GameService::render_lighting`.
     ///
     /// **`lamp` is deliberately absent.** `Lamp` adds only a `BloomPoint(0, -66f, 1f, 16f)``
     /// (`references/Celeste.exe.cs.d/Celeste/Lamp.cs:18`) and no `VertexLight`, so in vanilla it

@@ -2226,7 +2226,8 @@ struct Lights {
     camera: vec4<f32>,
     // (x, y, start_radius, end_radius) per light, world space.
     geometry: array<vec4<f32>, 64>,
-    // xyz = linear colour already scaled by the light's own alpha.
+    // xyz = linear colour already scaled by the light's own alpha and the
+    // vanilla GetMask channel mask (LightingRenderer.cs:429-434).
     colour: array<vec4<f32>, 64>,
     // (x, y, radius, alpha) per BloomPoint.
     bloom: array<vec4<f32>, 64>,
@@ -2296,18 +2297,31 @@ fn light_at(world: vec2<f32>) -> vec3<f32> {
     return lit;
 }
 
-const BLUR_RADIUS: f32 = 2.0;
+// Vanilla GaussianBlur.Blur defaults to Samples.Nine with sampleScale = 1
+// (references/Celeste.exe.cs.d/Celeste/GaussianBlur.cs:25-52), whose 9-tap
+// GaussianBlur9 kernel has weights (1, 8, 28, 56, 70, 56, 28, 8, 1) / 256
+// applied horizontally then vertically. Evaluating the 9x9 separable kernel
+// directly avoids a second render target at 320x180.
+const BLUR_RADIUS: f32 = 1.0;
 fn blur_light(center: vec3<f32>, world: vec2<f32>) -> vec3<f32> {
-    var acc = center * (6.0 * 6.0);
-    let offsets = array<vec2<f32>, 4>(
+    var acc = center * (70.0 * 70.0);
+    let offsets = array<vec2<f32>, 8>(
         vec2<f32>(BLUR_RADIUS, 0.0),
         vec2<f32>(-BLUR_RADIUS, 0.0),
         vec2<f32>(0.0, BLUR_RADIUS),
         vec2<f32>(0.0, -BLUR_RADIUS),
+        vec2<f32>(BLUR_RADIUS, BLUR_RADIUS),
+        vec2<f32>(-BLUR_RADIUS, BLUR_RADIUS),
+        vec2<f32>(BLUR_RADIUS, -BLUR_RADIUS),
+        vec2<f32>(-BLUR_RADIUS, -BLUR_RADIUS),
     );
-    let weights = array<f32, 4>(4.0, 4.0, 4.0, 4.0);
-    for (var k: u32 = 0u; k < 4u; k = k + 1u) {
-        acc += light_at(world + offsets[k]) * (weights[k] * 6.0);
+    // Separable 9-tap kernel folded into one 9x9 weighted sum: axis weights
+    // (1, 8, 28, 56, 70, 56, 28, 8, 1) / 256, using symmetry for the four
+    // diagonal pairs and the four axial pairs.
+    let weights = array<f32, 8>(56.0 * 70.0, 56.0 * 70.0, 56.0 * 70.0, 56.0 * 70.0,
+        28.0 * 28.0, 28.0 * 28.0, 28.0 * 28.0, 28.0 * 28.0);
+    for (var k: u32 = 0u; k < 8u; k = k + 1u) {
+        acc += light_at(world + offsets[k]) * weights[k];
     }
     return acc / 256.0;
 }
@@ -2323,16 +2337,20 @@ fn vs_blit_light(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f
 }
 
 // Writes the darkening amount only (alpha * (1 - lightMap)), which the blit
-// subtracts from every display pixel. BloomPoint is additive and does not
-// depend on the destination colour, so it is applied once here too.
+// subtracts from every display pixel. BloomPoint's additive glow is stored in
+// alpha; the screen-brightness-dependent composite lives in `fs_blit`.
 @fragment
 fn fs_blit_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // @builtin(position) is the texel centre (0.5, 0.5), while the world target's
     // top-left texel is at camera.xy; subtract 0.5 so texels align with world pixels.
     let world = u_lights.camera.xy + vec2<f32>(pos.x - 0.5, pos.y - 0.5);
+    // Vanilla's FxLighting (Max blend) keeps the maximum masked light colour
+    // per channel; the three RGB channel groups reconstruct R, G and B, while
+    // the fourth (alpha) group does not contribute to the RGB light map.
     var dark = vec3<f32>(0.0, 0.0, 0.0);
     if (u_lights.darkness.w > 0.0) {
-        let lit = blur_light(light_at(world), world);
+        let blurred = blur_light(light_at(world), world);
+        let lit = vec3<f32>(blurred.r + blurred.g, blurred.g + blurred.b, blurred.b + blurred.r);
         dark = u_lights.darkness.w * (vec3<f32>(1.0, 1.0, 1.0) - lit);
     }
     var glow = 0.0;
@@ -2347,7 +2365,11 @@ fn fs_blit_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         glow += (1.0 - d2 / b.z) * b.w;
     }
-    // rgb = darkening to subtract, alpha = additive glow (white) stored for the blit.
+    // BloomRenderer blurs the bloom mask before adding it to the screen
+    // (references/Celeste.exe.cs.d/Celeste/BloomRenderer.cs:53-56), so the
+    // same GaussianBlur9 kernel softens the glow.
+    glow = blur_light(vec3<f32>(glow, 0.0, 0.0), world).x;
+    // rgb = darkening to subtract, alpha = blurred BloomPoint mask.
     return vec4<f32>(dark, glow);
 }
 "#;
@@ -2395,11 +2417,12 @@ fn vs_blit(@builtin(vertex_index) index: u32) -> BlitOut {
 fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
     var color = textureSample(t_world, s_world, in.uv);
     let lit = textureSample(t_lit, s_world, in.uv);
-    // Subtract the precomputed darkening and add the bloom glow.
-    color = vec4<f32>(
-        max(color.rgb - lit.rgb, vec3<f32>(0.0)) + lit.a * vec3<f32>(1.0, 1.0, 1.0),
-        color.a,
-    );
+    // Darkening is DestinationTransparencySubtract (LightingRenderer.Render);
+    // bloom uses AdditiveMaskToScreen with a screen-brightness threshold
+    // (BloomRenderer.cs:105-110).
+    let darkened = max(color.rgb - lit.rgb, vec3<f32>(0.0));
+    let brightness = clamp((dot(darkened, vec3<f32>(0.299, 0.587, 0.114)) - 0.5) * 2.0, 0.0, 1.0);
+    color = vec4<f32>(darkened + lit.a * brightness, color.a);
     return color;
 }
 "#;
